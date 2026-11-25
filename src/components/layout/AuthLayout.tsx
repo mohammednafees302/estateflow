@@ -81,7 +81,7 @@ export function AuthLayout() {
       />
 
       {/* Top Full-Width Header Bar */}
-      <header className="relative z-10 w-full max-w-6xl mx-auto px-5 sm:px-8 pt-6 pb-2 flex items-center justify-between gap-4">
+      <header className="relative z-10 w-full max-w-6xl mx-auto px-5 sm:px-8 pt-4 pb-2 flex items-center justify-between gap-4">
         <Link to="/" className="flex items-center gap-3 group">
           <div
             className="w-10 h-10 rounded-xl flex items-center justify-center shadow-lg transition-transform group-hover:scale-105"
@@ -122,9 +122,9 @@ export function AuthLayout() {
       </header>
 
       {/* Full-Page Centered Authentication Card */}
-      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-8">
+      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-4">
         <div
-          className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full text-[11px] font-semibold uppercase tracking-wider mb-5 border backdrop-blur-md"
+          className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-semibold uppercase tracking-wider mb-3 border backdrop-blur-md"
           style={{
             backgroundColor: 'rgba(22, 133, 104, 0.22)',
             borderColor: 'rgba(52, 211, 153, 0.35)',
@@ -135,7 +135,7 @@ export function AuthLayout() {
         </div>
 
         <div
-          className={`w-full ${isWideAuthForm ? 'max-w-lg' : 'max-w-md'} rounded-2xl border p-6 sm:p-8 backdrop-blur-xl transition-all`}
+          className={`w-full ${isWideAuthForm ? 'max-w-lg' : 'max-w-md'} rounded-2xl border p-5 sm:p-7 backdrop-blur-xl transition-all`}
           style={{
             backgroundColor: isLightMode ? 'rgba(255, 255, 255, 0.96)' : 'rgba(14, 24, 19, 0.88)',
             borderColor: isLightMode ? 'rgba(22, 133, 104, 0.25)' : 'rgba(36, 72, 55, 0.75)',

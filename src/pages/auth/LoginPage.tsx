@@ -167,7 +167,7 @@ export function LoginPage() {
       </form>
 
       {/* Separate, Clearly Labeled Demo Sandbox Entry Point */}
-      <div className="mt-8 pt-6 border-t" style={{ borderColor: 'var(--color-border)' }}>
+      <div className="mt-5 pt-4 border-t" style={{ borderColor: 'var(--color-border)' }}>
         <div className="p-3.5 rounded-xl border flex items-center justify-between" style={{ backgroundColor: 'var(--color-surface)', borderColor: 'var(--color-border)' }}>
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-lg flex items-center justify-center" style={{ backgroundColor: 'rgba(198, 168, 117, 0.15)', color: 'var(--color-champagne)' }}>
