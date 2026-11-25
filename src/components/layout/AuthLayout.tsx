@@ -6,7 +6,7 @@ import { Building2, ShieldCheck, Award, Moon, Sun } from 'lucide-react'
 export function AuthLayout() {
   const { user, isLoading, isConfigured } = useAuth()
   const location = useLocation()
-  const isWideAuthForm = location.pathname === '/signup'
+  const isWideAuthForm = location.pathname === '/signup' || location.pathname === '/forgot-password'
 
   const [isLightMode, setIsLightMode] = useState(() => {
     return localStorage.getItem('estateflow_theme') === 'light'
@@ -38,8 +38,8 @@ export function AuthLayout() {
     )
   }
 
-  // If already authenticated, redirect to /dashboard (except during password recovery flow)
-  if (user && location.pathname !== '/reset-password') {
+  // If already authenticated, redirect to /dashboard (except during active recovery/reset flows)
+  if (user && location.pathname !== '/reset-password' && location.pathname !== '/forgot-password') {
     return <Navigate to="/dashboard" replace />
   }
 

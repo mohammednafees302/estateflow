@@ -4,7 +4,7 @@ import { useAuth } from '@/contexts/AuthContext'
 import { Eye, EyeOff, Loader2, ArrowRight, ShieldCheck, Sparkles, AlertCircle } from 'lucide-react'
 
 export function LoginPage() {
-  const { signIn, isConfigured } = useAuth()
+  const { signIn, resendVerificationEmail, isConfigured } = useAuth()
   const navigate = useNavigate()
 
   const [email, setEmail] = useState('')
@@ -13,10 +13,12 @@ export function LoginPage() {
   const [showPassword, setShowPassword] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [resendMessage, setResendMessage] = useState<string | null>(null)
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setError(null)
+    setResendMessage(null)
 
     if (!email.trim() || !password.trim()) {
       setError('Please provide both email and password.')
@@ -31,6 +33,17 @@ export function LoginPage() {
       setError(authError)
     } else {
       navigate('/dashboard')
+    }
+  }
+
+  async function handleResendConfirm() {
+    if (!email.trim()) return
+    setResendMessage(null)
+    const { error: resendErr } = await resendVerificationEmail(email)
+    if (resendErr) {
+      setResendMessage(resendErr)
+    } else {
+      setResendMessage('Confirmation link dispatched. Check Inbox & Junk folders.')
     }
   }
 
@@ -74,7 +87,23 @@ export function LoginPage() {
           }}
         >
           <div className="w-1.5 h-1.5 rounded-full bg-red-400 mt-2 flex-shrink-0" />
-          <span>{error}</span>
+          <div className="flex-1 space-y-1.5">
+            <span>{error}</span>
+            {error.toLowerCase().includes('not been verified') && (
+              <div>
+                <button
+                  type="button"
+                  onClick={handleResendConfirm}
+                  className="text-xs font-semibold underline text-emerald-400 hover:text-emerald-300"
+                >
+                  Resend confirmation email →
+                </button>
+              </div>
+            )}
+            {resendMessage && (
+              <div className="text-xs text-emerald-400">{resendMessage}</div>
+            )}
+          </div>
         </div>
       )}
 
@@ -163,6 +192,23 @@ export function LoginPage() {
           )}
         </button>
 
+        {/* Amazon-style Account Recovery Help Link */}
+        <div className="flex items-center justify-between text-[11px] pt-1">
+          <Link
+            to="/forgot-password?tab=find-email"
+            className="hover:underline transition-colors"
+            style={{ color: 'var(--color-ink-muted)' }}
+          >
+            Forgot your email? Find account
+          </Link>
+          <Link
+            to="/forgot-password"
+            className="font-semibold hover:underline transition-colors"
+            style={{ color: '#10B981' }}
+          >
+            Sign in with OTP code
+          </Link>
+        </div>
 
       </form>
 

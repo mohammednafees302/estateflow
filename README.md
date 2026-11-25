@@ -71,6 +71,7 @@ To connect a production Supabase instance:
    - `supabase/migrations/003_seed_demo.sql` (Initial demo reference dataset)
    - `supabase/migrations/004_agency_onboarding.sql` (Multi-tenant onboarding, invitations table, and hardened RPCs)
    - `supabase/migrations/005_auth_trigger_and_tenant_security.sql` (Atomic registration trigger & role tampering protection)
+   - `supabase/migrations/006_account_recovery_rpc.sql` (Privacy-preserving real-time account lookup hint RPC)
 
 ---
 

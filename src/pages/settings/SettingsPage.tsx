@@ -445,6 +445,7 @@ export function SettingsPage() {
                 <li>003_seed_demo.sql — 2026 realistic Indian real estate seed data</li>
                 <li>004_agency_onboarding.sql — Multi-tenant onboarding, team invitations & RPCs</li>
                 <li>005_auth_trigger_and_tenant_security.sql — Atomic registration trigger & anti-tampering</li>
+                <li>006_account_recovery_rpc.sql — Privacy-preserving account lookup hint RPC</li>
               </ul>
             </div>
           </div>

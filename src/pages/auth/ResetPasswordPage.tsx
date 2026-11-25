@@ -1,7 +1,8 @@
-import React, { useState, useMemo } from 'react'
+import React, { useState, useMemo, useEffect } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
-import { Eye, EyeOff, Loader2, ArrowRight, CheckCircle2, KeyRound, Check, X } from 'lucide-react'
+import { supabase } from '@/lib/supabase/client'
+import { Eye, EyeOff, Loader2, ArrowRight, CheckCircle2, Check, X, AlertCircle } from 'lucide-react'
 
 export function ResetPasswordPage() {
   const { updatePassword, isConfigured } = useAuth()
@@ -12,18 +13,44 @@ export function ResetPasswordPage() {
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
+  const [checkingSession, setCheckingSession] = useState(true)
+  const [hasRecoverySession, setHasRecoverySession] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [isSuccess, setIsSuccess] = useState(false)
 
-  // Password criteria analysis
-  const criteria = useMemo(() => {
-    return {
-      minChars: password.length >= 8,
-      hasUpper: /[A-Z]/.test(password),
-      hasLower: /[a-z]/.test(password),
-      hasNumberOrSpecial: /[0-9!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/.test(password),
+  useEffect(() => {
+    if (!supabase) {
+      setCheckingSession(false)
+      return
     }
-  }, [password])
+
+    let active = true
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (active) {
+        setHasRecoverySession(Boolean(session))
+        setCheckingSession(false)
+      }
+    })
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (active && (event === 'PASSWORD_RECOVERY' || event === 'SIGNED_IN' || Boolean(session))) {
+        setHasRecoverySession(Boolean(session))
+        setCheckingSession(false)
+      }
+    })
+
+    return () => {
+      active = false
+      subscription.unsubscribe()
+    }
+  }, [])
+
+  const criteria = useMemo(() => ({
+    minChars: password.length >= 8,
+    hasUpper: /[A-Z]/.test(password),
+    hasLower: /[a-z]/.test(password),
+    hasNumberOrSpecial: /[0-9!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/.test(password),
+  }), [password])
 
   const strengthScore = useMemo(() => {
     if (!password) return 0
@@ -71,31 +98,58 @@ export function ResetPasswordPage() {
     } else {
       setIsSuccess(true)
       setTimeout(() => {
-        navigate('/login')
-      }, 2000)
+        navigate('/dashboard')
+      }, 1500)
     }
+  }
+
+  if (checkingSession) {
+    return (
+      <div className="py-10 flex items-center justify-center gap-2 text-xs" style={{ color: 'var(--color-ink-muted)' }}>
+        <Loader2 size={16} className="animate-spin text-emerald-500" /> Validating recovery link…
+      </div>
+    )
+  }
+
+  if (!hasRecoverySession && !isSuccess) {
+    return (
+      <div className="fade-in text-center space-y-4">
+        <div
+          className="w-12 h-12 rounded-full flex items-center justify-center mx-auto border"
+          style={{ backgroundColor: 'rgba(245, 158, 11, 0.15)', borderColor: 'rgba(245, 158, 11, 0.35)', color: '#F59E0B' }}
+        >
+          <AlertCircle size={24} />
+        </div>
+        <h3 className="text-lg font-bold" style={{ color: 'var(--color-ink)' }}>
+          Recovery Link Expired or Missing
+        </h3>
+        <p className="text-xs leading-relaxed" style={{ color: 'var(--color-ink-muted)' }}>
+          Please request a fresh verification link or one-time code to reset your EstateFlow password.
+        </p>
+        <Link to="/forgot-password" className="btn-primary w-full py-2.5 text-xs font-semibold">
+          Go to Account Assistance
+        </Link>
+      </div>
+    )
   }
 
   if (isSuccess) {
     return (
-      <div className="fade-in text-center p-6 rounded-2xl border" style={{ backgroundColor: 'var(--color-surface)', borderColor: 'var(--color-border)' }}>
+      <div className="fade-in text-center p-4 space-y-4">
         <div
-          className="w-14 h-14 rounded-full flex items-center justify-center mx-auto mb-4 border"
+          className="w-14 h-14 rounded-full flex items-center justify-center mx-auto border"
           style={{ backgroundColor: 'rgba(22, 133, 104, 0.2)', borderColor: '#168568', color: '#168568' }}
         >
           <CheckCircle2 size={28} />
         </div>
-        <h3 className="text-xl font-bold mb-2" style={{ color: 'var(--color-ink)' }}>
+        <h3 className="text-xl font-bold" style={{ color: 'var(--color-ink)' }}>
           Password Successfully Reset
         </h3>
-        <p className="text-sm mb-6 leading-relaxed" style={{ color: 'var(--color-ink-muted)' }}>
-          Your new credentials have been updated securely in the database. Redirecting to sign in…
+        <p className="text-sm leading-relaxed" style={{ color: 'var(--color-ink-muted)' }}>
+          Your new credentials have been updated securely in Supabase. Entering your workspace…
         </p>
-        <Link
-          to="/login"
-          className="btn-primary w-full py-2.5 text-sm font-semibold"
-        >
-          Sign In Now
+        <Link to="/dashboard" className="btn-primary w-full py-2.5 text-sm font-semibold">
+          Open Workspace
         </Link>
       </div>
     )
@@ -127,7 +181,6 @@ export function ResetPasswordPage() {
       )}
 
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-        {/* New Password */}
         <div className="flex flex-col gap-1.5">
           <label className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--color-ink-muted)' }}>
             New Password
@@ -153,7 +206,6 @@ export function ResetPasswordPage() {
           </div>
         </div>
 
-        {/* Confirm Password */}
         <div className="flex flex-col gap-1.5">
           <label className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--color-ink-muted)' }}>
             Confirm New Password
@@ -179,7 +231,6 @@ export function ResetPasswordPage() {
           </div>
         </div>
 
-        {/* Password Strength Indicator */}
         {password && (
           <div className="p-3 rounded-xl border text-xs" style={{ backgroundColor: 'var(--color-surface-elevated)', borderColor: 'var(--color-border)' }}>
             <div className="flex items-center justify-between mb-1.5">

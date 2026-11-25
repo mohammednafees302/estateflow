@@ -22,6 +22,15 @@ export interface SignUpParams {
   acceptTerms?: boolean
 }
 
+export interface AccountHintResult {
+  found: boolean
+  maskedEmail?: string
+  agencyName?: string
+  emailConfirmed?: boolean
+  message?: string
+  error?: string
+}
+
 interface AuthContextValue {
   user: AuthUser | null
   session: Session | null
@@ -35,6 +44,10 @@ interface AuthContextValue {
   signOut: () => Promise<void>
   refreshUser: () => Promise<void>
   resetPassword: (email: string) => Promise<{ error: string | null }>
+  sendOtpSignIn: (email: string) => Promise<{ error: string | null }>
+  verifyEmailOtp: (email: string, token: string, type: 'recovery' | 'email' | 'signup') => Promise<{ error: string | null }>
+  resendVerificationEmail: (email: string) => Promise<{ error: string | null }>
+  findAccountEmailHint: (fullName: string, phone: string) => Promise<AccountHintResult>
   updatePassword: (password: string) => Promise<{ error: string | null }>
   enterDemoSandbox: (role?: UserRole) => void
   exitDemoSandbox: () => void
@@ -448,7 +461,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  // Update Password (when arriving from reset email link)
+  // Update Password (when arriving from reset email link or recovery OTP)
   async function updatePassword(password: string): Promise<{ error: string | null }> {
     if (!isConfigured || !supabase) {
       return { error: 'Password update requires a connected Supabase backend.' }
@@ -461,6 +474,119 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to update password.'
       return { error: message }
+    }
+  }
+
+  // Amazon-style Passwordless OTP Sign-In
+  async function sendOtpSignIn(email: string): Promise<{ error: string | null }> {
+    if (!isConfigured || !supabase) {
+      return { error: 'OTP sign-in requires a connected Supabase backend.' }
+    }
+
+    try {
+      const { error } = await supabase.auth.signInWithOtp({
+        email: email.trim(),
+        options: {
+          shouldCreateUser: false,
+          emailRedirectTo: `${window.location.origin}/dashboard`,
+        },
+      })
+      if (error) return { error: error.message }
+      return { error: null }
+    } catch (err: unknown) {
+      return { error: err instanceof Error ? err.message : 'Failed to send one-time verification code.' }
+    }
+  }
+
+  // Verify 6-digit Email OTP (for password recovery, OTP login, or signup confirmation)
+  async function verifyEmailOtp(
+    email: string,
+    token: string,
+    type: 'recovery' | 'email' | 'signup'
+  ): Promise<{ error: string | null }> {
+    if (!isConfigured || !supabase) {
+      return { error: 'Verification requires a connected Supabase backend.' }
+    }
+
+    try {
+      const { data, error } = await supabase.auth.verifyOtp({
+        email: email.trim(),
+        token: token.trim(),
+        type,
+      })
+      if (error) return { error: error.message }
+      if (data.user && type !== 'recovery') {
+        await loadUserProfile(data.user)
+      }
+      return { error: null }
+    } catch (err: unknown) {
+      return { error: err instanceof Error ? err.message : 'Invalid or expired verification code.' }
+    }
+  }
+
+  // Resend Account Confirmation Email
+  async function resendVerificationEmail(email: string): Promise<{ error: string | null }> {
+    if (!isConfigured || !supabase) {
+      return { error: 'Email verification requires a connected Supabase backend.' }
+    }
+
+    try {
+      const { error } = await supabase.auth.resend({
+        type: 'signup',
+        email: email.trim(),
+        options: {
+          emailRedirectTo: `${window.location.origin}/dashboard`,
+        },
+      })
+      if (error) return { error: error.message }
+      return { error: null }
+    } catch (err: unknown) {
+      return { error: err instanceof Error ? err.message : 'Failed to resend verification email.' }
+    }
+  }
+
+  // Real-time Privacy-Preserving Email Hint Lookup by Full Name + Mobile Number
+  async function findAccountEmailHint(fullName: string, phone: string): Promise<AccountHintResult> {
+    if (!isConfigured || !supabase) {
+      return { found: false, error: 'Account lookup requires a connected Supabase backend.' }
+    }
+
+    try {
+      const { data, error } = await supabase.rpc('find_account_email_hint', {
+        p_full_name: fullName.trim(),
+        p_phone: phone.trim(),
+      })
+
+      if (error) {
+        return { found: false, error: error.message }
+      }
+
+      const row = data as {
+        found?: boolean
+        masked_email?: string
+        agency_name?: string
+        email_confirmed?: boolean
+        message?: string
+      } | null
+
+      if (!row?.found) {
+        return {
+          found: false,
+          message: row?.message || 'No matching account found for that name and mobile number.',
+        }
+      }
+
+      return {
+        found: true,
+        maskedEmail: row.masked_email,
+        agencyName: row.agency_name,
+        emailConfirmed: row.email_confirmed,
+      }
+    } catch (err: unknown) {
+      return {
+        found: false,
+        error: err instanceof Error ? err.message : 'Account lookup failed.',
+      }
     }
   }
 
@@ -503,6 +629,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       signOut,
       refreshUser,
       resetPassword,
+      sendOtpSignIn,
+      verifyEmailOtp,
+      resendVerificationEmail,
+      findAccountEmailHint,
       updatePassword,
       enterDemoSandbox,
       exitDemoSandbox,

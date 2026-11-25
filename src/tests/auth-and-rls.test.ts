@@ -402,6 +402,49 @@ class PostgresDatabase {
 
     return { success: true, agency_id: invitation.agency_id, role: invitation.role }
   }
+
+  // Simulates Migration 006 RPC: find_account_email_hint(p_full_name, p_phone)
+  findAccountEmailHint(fullName: string, phone: string): {
+    found: boolean
+    masked_email?: string
+    agency_name?: string
+    email_confirmed?: boolean
+    error?: string
+  } {
+    const cleanName = fullName.trim().toLowerCase()
+    const cleanPhoneDigits = phone.replace(/\D/g, '').slice(-10)
+
+    if (cleanName.length < 2) {
+      return { found: false, error: 'Please enter your full registered name (at least 2 characters)' }
+    }
+    if (cleanPhoneDigits.length < 10) {
+      return { found: false, error: 'Please enter a valid 10-digit registered mobile number' }
+    }
+
+    const profile = this.profiles.find(p => {
+      const pDigits = (p.phone || '').replace(/\D/g, '').slice(-10)
+      return p.full_name.trim().toLowerCase() === cleanName && pDigits === cleanPhoneDigits
+    })
+
+    if (!profile) return { found: false }
+    const user = this.users.find(u => u.id === profile.id)
+    if (!user) return { found: false }
+
+    const [local, domain] = user.email.split('@')
+    const maskedLocal =
+      local.length <= 4
+        ? `${local.slice(0, 1)}***`
+        : `${local.slice(0, 2)}***${local.slice(-2)}`
+    const member = this.agency_members.find(m => m.user_id === user.id && m.is_active)
+    const agency = member ? this.agencies.find(a => a.id === member.agency_id) : undefined
+
+    return {
+      found: true,
+      masked_email: `${maskedLocal}@${domain}`,
+      agency_name: agency?.name || 'Pending Workspace',
+      email_confirmed: Boolean(user.email_confirmed_at),
+    }
+  }
 }
 
 // ── Password Strength Evaluation Logic ──
@@ -956,5 +999,33 @@ describe('EstateFlow SaaS Authentication & Multi-Tenant Security Test Suite', ()
     const secondClaim = db.claimPendingInvitation()
     expect(secondClaim.success).toBe(false)
     expect(secondClaim.error).toContain('already an active member')
+  })
+
+  // Scenario 15: Account Email Recovery Lookup (Migration 006 find_account_email_hint)
+  it('Scenario 15: Masks account email hint only when BOTH registered full name and 10-digit phone match', () => {
+    db.signUp({
+      email: 'mohammednafees818@ksriet.ac.in',
+      password: 'StrongPassword@2026',
+      fullName: 'Mohammed Nafees',
+      agencyName: 'Crestline Properties',
+      phone: '+917904314479',
+    })
+
+    // Wrong name + matching phone -> blocked (anti-enumeration)
+    const wrongName = db.findAccountEmailHint('Random Caller', '+917904314479')
+    expect(wrongName.found).toBe(false)
+    expect(wrongName.masked_email).toBeUndefined()
+
+    // Short phone -> validation error
+    const shortPhone = db.findAccountEmailHint('Mohammed Nafees', '12345')
+    expect(shortPhone.found).toBe(false)
+    expect(shortPhone.error).toContain('10-digit')
+
+    // Valid name + 10-digit national phone -> returns masked hint without exposing raw email
+    const matched = db.findAccountEmailHint('  mohammed nafees ', '7904314479')
+    expect(matched.found).toBe(true)
+    expect(matched.masked_email).toBe('mo***18@ksriet.ac.in')
+    expect(matched.masked_email).not.toBe('mohammednafees818@ksriet.ac.in')
+    expect(matched.agency_name).toBe('Crestline Properties')
   })
 })
