@@ -38,8 +38,8 @@ export function AuthLayout() {
     )
   }
 
-  // If already authenticated, redirect to /dashboard
-  if (user) {
+  // If already authenticated, redirect to /dashboard (except during password recovery flow)
+  if (user && location.pathname !== '/reset-password') {
     return <Navigate to="/dashboard" replace />
   }
 
