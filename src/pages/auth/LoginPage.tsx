@@ -1,13 +1,15 @@
 import React, { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
-import { Eye, EyeOff, Loader2 } from 'lucide-react'
+import { Eye, EyeOff, Loader2, ArrowRight, ShieldCheck, Sparkles, AlertCircle } from 'lucide-react'
 
 export function LoginPage() {
-  const { signIn, isDemo } = useAuth()
+  const { signIn, isConfigured } = useAuth()
   const navigate = useNavigate()
-  const [email, setEmail] = useState(isDemo ? 'admin@nexusrealty.in' : '')
-  const [password, setPassword] = useState(isDemo ? 'demo' : '')
+
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [rememberMe, setRememberMe] = useState(true)
   const [showPassword, setShowPassword] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -15,74 +17,95 @@ export function LoginPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setError(null)
+
+    if (!email.trim() || !password.trim()) {
+      setError('Please provide both email and password.')
+      return
+    }
+
     setIsLoading(true)
-    const { error } = await signIn(email, password)
-    if (error) {
-      setError(error)
+    const { error: authError } = await signIn(email, password)
+    setIsLoading(false)
+
+    if (authError) {
+      setError(authError)
     } else {
       navigate('/dashboard')
     }
-    setIsLoading(false)
   }
 
-  const inputStyle = {
-    width: '100%',
-    padding: '0.625rem 0.875rem',
-    fontSize: '0.875rem',
-    border: '1px solid var(--color-border)',
-    borderRadius: '8px',
-    background: 'var(--color-surface)',
-    color: 'var(--color-ink)',
-    outline: 'none',
-    transition: 'border-color 150ms',
-  } as React.CSSProperties
 
   return (
-    <div>
-      <h1 className="font-bold mb-1" style={{ fontSize: '1.625rem', color: 'var(--color-ink)' }}>Welcome back</h1>
-      <p className="text-sm mb-6" style={{ color: 'var(--color-ink-muted)' }}>Sign in to your EstateFlow account</p>
+    <div className="fade-in">
+      <div className="mb-6">
+        <h2 className="text-2xl font-bold tracking-tight mb-2" style={{ color: 'var(--color-ink)' }}>
+          Welcome back
+        </h2>
+        <p className="text-sm" style={{ color: 'var(--color-ink-muted)' }}>
+          Sign in to access your agency workspace and operations.
+        </p>
+      </div>
 
-      {isDemo && (
+      {/* Backend connection warning if missing */}
+      {!isConfigured && (
         <div
-          className="rounded-lg p-3 mb-5 text-sm"
-          style={{ background: 'var(--color-champagne-light)', color: 'var(--color-champagne)', border: '1px solid #D4B896' }}
+          className="mb-5 p-3.5 rounded-xl border text-xs flex items-start gap-2.5"
+          style={{
+            backgroundColor: 'rgba(245, 158, 11, 0.12)',
+            borderColor: 'rgba(245, 158, 11, 0.3)',
+            color: '#F59E0B',
+          }}
         >
-          <strong>Demo Mode</strong> — Supabase not configured. Use any email & password.
+          <AlertCircle size={16} className="mt-0.5 flex-shrink-0" />
+          <div className="leading-relaxed">
+            <strong>Production Mode Notice:</strong> Supabase credentials are not detected in <code className="font-mono">.env</code>. Live sign-in requires valid database authentication. You can launch the separate <Link to="/demo" className="underline font-semibold text-amber-300">Offline Demo Sandbox</Link> to explore with sample data.
+          </div>
         </div>
       )}
 
+      {/* Error Feedback */}
       {error && (
         <div
-          className="rounded-lg p-3 mb-5 text-sm"
-          style={{ background: 'var(--color-danger-bg)', color: 'var(--color-danger)', border: '1px solid #FCA5A5' }}
+          className="mb-5 p-3.5 rounded-xl border text-sm flex items-start gap-2.5"
+          style={{
+            backgroundColor: 'rgba(239, 68, 68, 0.12)',
+            borderColor: 'rgba(239, 68, 68, 0.3)',
+            color: '#F87171',
+          }}
         >
-          {error}
+          <div className="w-1.5 h-1.5 rounded-full bg-red-400 mt-2 flex-shrink-0" />
+          <span>{error}</span>
         </div>
       )}
 
+      {/* Form */}
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+        {/* Email */}
         <div className="flex flex-col gap-1.5">
-          <label className="text-sm font-medium" style={{ color: 'var(--color-ink)' }}>Email address</label>
+          <label className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--color-ink-muted)' }}>
+            Work Email Address
+          </label>
           <input
             type="email"
-            autoComplete="email"
             required
+            autoComplete="email"
             value={email}
             onChange={e => setEmail(e.target.value)}
-            placeholder="you@agency.com"
-            style={inputStyle}
-            onFocus={e => { e.currentTarget.style.borderColor = 'var(--color-emerald)' }}
-            onBlur={e => { e.currentTarget.style.borderColor = 'var(--color-border)' }}
+            className="luxury-input"
+            disabled={isLoading}
           />
         </div>
 
+        {/* Password */}
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between">
-            <label className="text-sm font-medium" style={{ color: 'var(--color-ink)' }}>Password</label>
+            <label className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--color-ink-muted)' }}>
+              Password
+            </label>
             <Link
               to="/forgot-password"
-              className="text-xs hover:underline"
-              style={{ color: 'var(--color-emerald)' }}
+              className="text-xs font-medium hover:underline transition-colors"
+              style={{ color: '#168568' }}
             >
               Forgot password?
             </Link>
@@ -90,46 +113,92 @@ export function LoginPage() {
           <div className="relative">
             <input
               type={showPassword ? 'text' : 'password'}
-              autoComplete="current-password"
               required
+              autoComplete="current-password"
               value={password}
               onChange={e => setPassword(e.target.value)}
-              placeholder="••••••••"
-              style={{ ...inputStyle, paddingRight: '2.75rem' }}
-              onFocus={e => { e.currentTarget.style.borderColor = 'var(--color-emerald)' }}
-              onBlur={e => { e.currentTarget.style.borderColor = 'var(--color-border)' }}
+              className="luxury-input"
+              style={{ paddingRight: '2.75rem' }}
+              disabled={isLoading}
             />
             <button
               type="button"
               onClick={() => setShowPassword(s => !s)}
-              className="absolute right-3 top-1/2 -translate-y-1/2"
-              style={{ color: 'var(--color-ink-muted)' }}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-200 transition-colors"
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
             >
               {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
             </button>
           </div>
         </div>
 
+        {/* Remember Me */}
+        <div className="flex items-center justify-between pt-1">
+          <label className="flex items-center gap-2 cursor-pointer select-none text-xs" style={{ color: 'var(--color-ink-muted)' }}>
+            <input
+              type="checkbox"
+              checked={rememberMe}
+              onChange={e => setRememberMe(e.target.checked)}
+              className="rounded accent-[#168568]"
+            />
+            Remember this device for 30 days
+          </label>
+        </div>
+
+        {/* Submit Button */}
         <button
           type="submit"
-          disabled={isLoading}
-          className="flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg font-semibold text-sm text-white transition-colors mt-1"
-          style={{
-            background: isLoading ? 'var(--color-emerald-muted)' : 'var(--color-emerald)',
-            cursor: isLoading ? 'not-allowed' : 'pointer',
-          }}
+          disabled={isLoading || !isConfigured}
+          className="btn-primary w-full py-3 mt-2 text-sm font-semibold shadow-lg transition-all"
+          style={{ opacity: isLoading || !isConfigured ? 0.6 : 1 }}
         >
-          {isLoading && <Loader2 size={16} className="animate-spin" />}
-          {isLoading ? 'Signing in…' : 'Sign in'}
+          {isLoading ? (
+            <>
+              <Loader2 size={16} className="animate-spin" /> Authenticating Credentials…
+            </>
+          ) : (
+            <>
+              Sign In to Workspace <ArrowRight size={15} />
+            </>
+          )}
         </button>
+
+
       </form>
 
-      <p className="text-center text-sm mt-6" style={{ color: 'var(--color-ink-muted)' }}>
-        New agency?{' '}
-        <Link to="/signup" style={{ color: 'var(--color-emerald)' }} className="hover:underline">
-          Create account
+      {/* Separate, Clearly Labeled Demo Sandbox Entry Point */}
+      <div className="mt-8 pt-6 border-t" style={{ borderColor: 'var(--color-border)' }}>
+        <div className="p-3.5 rounded-xl border flex items-center justify-between" style={{ backgroundColor: 'var(--color-surface)', borderColor: 'var(--color-border)' }}>
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-lg flex items-center justify-center" style={{ backgroundColor: 'rgba(198, 168, 117, 0.15)', color: 'var(--color-champagne)' }}>
+              <Sparkles size={16} />
+            </div>
+            <div>
+              <div className="text-xs font-semibold" style={{ color: 'var(--color-ink)' }}>
+                Offline Demo Sandbox
+              </div>
+              <div className="text-[11px]" style={{ color: 'var(--color-ink-muted)' }}>
+                Explore simulated data for Nexus Realty
+              </div>
+            </div>
+          </div>
+          <Link
+            to="/demo"
+            className="text-xs font-semibold px-3 py-1.5 rounded-lg border hover:border-[#168568] transition-colors"
+            style={{ backgroundColor: 'var(--color-surface-elevated)', borderColor: 'var(--color-border)', color: 'var(--color-champagne)' }}
+          >
+            Launch Demo →
+          </Link>
+        </div>
+      </div>
+
+      {/* Link to Signup */}
+      <div className="mt-6 text-center text-xs" style={{ color: 'var(--color-ink-muted)' }}>
+        Don't have an agency workspace yet?{' '}
+        <Link to="/signup" className="font-semibold underline hover:opacity-80 transition-opacity" style={{ color: '#168568' }}>
+          Create Agency Account
         </Link>
-      </p>
+      </div>
     </div>
   )
 }

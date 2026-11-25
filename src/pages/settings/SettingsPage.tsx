@@ -1,303 +1,454 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import {
-  Building2, User, Bell, Database, Shield, Check,
-  Save, Key, Globe, Mail, Phone, MapPin, Moon, Sun
+  Building2, User, Bell, Database, Save, CheckCircle2, ShieldCheck, AlertCircle, Loader2
 } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
-import { DEMO_AGENCY } from '@/lib/demo/data'
+import { settingsService } from '@/services'
 
 export function SettingsPage() {
-  const { user } = useAuth()
+  const { user, isConfigured, isDemoSandbox, refreshUser } = useAuth()
   const [activeTab, setActiveTab] = useState<'agency' | 'profile' | 'notifications' | 'database'>('agency')
 
+  const isAdmin = user?.role === 'admin'
+
   // Agency state
-  const [agencyName, setAgencyName] = useState(DEMO_AGENCY.name)
-  const [agencyEmail, setAgencyEmail] = useState(DEMO_AGENCY.email ?? 'contact@apexrealty.in')
-  const [agencyPhone, setAgencyPhone] = useState(DEMO_AGENCY.phone ?? '+91 422 234 5678')
-  const [agencyCity, setAgencyCity] = useState(DEMO_AGENCY.city ?? 'Coimbatore')
-  const [agencyAddress, setAgencyAddress] = useState(DEMO_AGENCY.address ?? '104, Avinashi Road, Race Course')
+  const [agencyName, setAgencyName] = useState(user?.agency?.name || '')
+  const [agencyEmail, setAgencyEmail] = useState(user?.agency?.email || '')
+  const [agencyPhone, setAgencyPhone] = useState(user?.agency?.phone || '')
+  const [agencyCity, setAgencyCity] = useState(user?.agency?.city || '')
+  const [agencyAddress, setAgencyAddress] = useState(user?.agency?.address || '')
 
   // User state
-  const [fullName, setFullName] = useState(user?.profile?.full_name ?? 'Vikramaditya Roy')
-  const [userEmail, setUserEmail] = useState(user?.email ?? (user?.profile as any)?.email ?? 'vikram@estateflow.in')
-  const [userPhone, setUserPhone] = useState(user?.profile?.phone ?? '+91 98401 23456')
+  const [fullName, setFullName] = useState(user?.profile?.full_name || '')
+  const [userEmail, setUserEmail] = useState(user?.email || '')
+  const [userPhone, setUserPhone] = useState(user?.profile?.phone || '')
 
   // Notification state
-  const [notifyNewLead, setNotifyNewLead] = useState(true)
-  const [notifyTour, setNotifyTour] = useState(true)
-  const [notifyTaskOverdue, setNotifyTaskOverdue] = useState(true)
-  const [notifyDailySummary, setNotifyDailySummary] = useState(false)
+  const agencySettings = (user?.agency?.settings as Record<string, unknown> | undefined) || {}
+  const [notifyNewLead, setNotifyNewLead] = useState<boolean>(agencySettings.notify_new_lead !== false)
+  const [notifyTour, setNotifyTour] = useState<boolean>(agencySettings.notify_tour !== false)
+  const [notifyTaskOverdue, setNotifyTaskOverdue] = useState<boolean>(agencySettings.notify_task_overdue !== false)
 
-  // Supabase state
-  const [supabaseUrl, setSupabaseUrl] = useState(import.meta.env.VITE_SUPABASE_URL ?? 'https://estateflow-demo.supabase.co')
-  const [supabaseKey, setSupabaseKey] = useState(import.meta.env.VITE_SUPABASE_ANON_KEY ?? 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.demo-anon-key')
+  const [isSaving, setIsSaving] = useState(false)
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
 
-  const [savedMessage, setSavedMessage] = useState<string | null>(null)
+  // Keep form synced whenever user context updates
+  useEffect(() => {
+    if (!user) return
+    setAgencyName(user.agency?.name || '')
+    setAgencyEmail(user.agency?.email || '')
+    setAgencyPhone(user.agency?.phone || '')
+    setAgencyCity(user.agency?.city || '')
+    setAgencyAddress(user.agency?.address || '')
 
-  const handleSave = (e: React.FormEvent) => {
-    e.preventDefault()
-    setSavedMessage('Settings successfully saved!')
-    setTimeout(() => setSavedMessage(null), 3000)
+    setFullName(user.profile?.full_name || '')
+    setUserEmail(user.email || '')
+    setUserPhone(user.profile?.phone || '')
+
+    const s = (user.agency?.settings as Record<string, unknown> | undefined) || {}
+    setNotifyNewLead(s.notify_new_lead !== false)
+    setNotifyTour(s.notify_tour !== false)
+    setNotifyTaskOverdue(s.notify_task_overdue !== false)
+  }, [user])
+
+  const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'Not configured'
+  const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'Not configured'
+
+  function showBanner(type: 'success' | 'error', message: string) {
+    setFeedback({ type, message })
+    if (type === 'success') {
+      setTimeout(() => setFeedback(null), 3500)
+    }
   }
 
-  const inputStyle = {
-    width: '100%',
-    padding: '0.5rem 0.75rem',
-    fontSize: '0.8125rem',
-    border: '1px solid var(--color-border)',
-    borderRadius: 8,
-    background: 'var(--color-surface)',
-    color: 'var(--color-ink)',
-    outline: 'none',
+  async function handleSaveAgency(e: React.FormEvent) {
+    e.preventDefault()
+    if (!user?.agency?.id) return
+    setIsSaving(true)
+    setFeedback(null)
+    try {
+      await settingsService.updateAgencySettings(user.agency.id, {
+        name: agencyName,
+        email: agencyEmail,
+        phone: agencyPhone,
+        city: agencyCity,
+        address: agencyAddress,
+      })
+      await refreshUser()
+      showBanner('success', 'Agency organization details saved to workspace.')
+    } catch (err) {
+      showBanner('error', err instanceof Error ? err.message : 'Failed to save agency settings.')
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  async function handleSaveProfile(e: React.FormEvent) {
+    e.preventDefault()
+    if (!user?.id) return
+    setIsSaving(true)
+    setFeedback(null)
+    try {
+      await settingsService.updateUserProfile(user.id, {
+        full_name: fullName,
+        phone: userPhone,
+      })
+      await refreshUser()
+      showBanner('success', 'Personal profile details updated.')
+    } catch (err) {
+      showBanner('error', err instanceof Error ? err.message : 'Failed to update personal profile.')
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  async function handleSaveNotifications(e: React.FormEvent) {
+    e.preventDefault()
+    if (!user?.agency?.id) return
+    setIsSaving(true)
+    setFeedback(null)
+    try {
+      const nextPrefs = {
+        ...((user.agency.settings as Record<string, unknown>) || {}),
+        notify_new_lead: notifyNewLead,
+        notify_tour: notifyTour,
+        notify_task_overdue: notifyTaskOverdue,
+      }
+      if (isAdmin && !isDemoSandbox) {
+        await settingsService.updateAgencySettings(user.agency.id, {
+          name: user.agency.name,
+          settings: nextPrefs,
+        })
+        await refreshUser()
+      } else {
+        localStorage.setItem('estateflow_alert_prefs', JSON.stringify(nextPrefs))
+      }
+      showBanner('success', 'Operational alert preferences saved.')
+    } catch (err) {
+      showBanner('error', err instanceof Error ? err.message : 'Failed to save alert rules.')
+    } finally {
+      setIsSaving(false)
+    }
   }
 
   return (
     <div className="fade-in space-y-6 max-w-5xl">
       {/* Header */}
-      <div className="page-header">
-        <div className="page-header-left">
-          <h1 className="text-heading-2" style={{ color: 'var(--color-ink)' }}>Settings</h1>
-          <p className="text-sm" style={{ color: 'var(--color-ink-muted)' }}>
-            Configure agency credentials, profile attributes, notification preferences, and database parameters
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b" style={{ borderColor: 'var(--color-border)' }}>
+        <div>
+          <div className="flex items-center gap-2">
+            <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--color-ink)' }}>System Settings</h1>
+            <span className="text-xs px-2.5 py-0.5 rounded-full font-bold border" style={{ backgroundColor: 'var(--color-surface-elevated)', borderColor: 'var(--color-border)', color: '#10B981' }}>
+              Workspace Configuration
+            </span>
+          </div>
+          <p className="text-xs mt-0.5" style={{ color: 'var(--color-ink-muted)' }}>
+            Configure agency profile, agent identity, notifications, and Supabase database connection.
           </p>
         </div>
       </div>
 
       {/* Tabs */}
-      <div className="flex border-b overflow-x-auto" style={{ borderColor: 'var(--color-border)' }}>
+      <div className="flex border-b overflow-x-auto gap-2" style={{ borderColor: 'var(--color-border)' }}>
         {[
           { key: 'agency', label: 'Agency Profile', icon: Building2 },
-          { key: 'profile', label: 'Personal Profile', icon: User },
-          { key: 'notifications', label: 'Notifications', icon: Bell },
+          { key: 'profile', label: 'Personal Account', icon: User },
+          { key: 'notifications', label: 'Alert Preferences', icon: Bell },
           { key: 'database', label: 'Database & Supabase', icon: Database },
         ].map(tab => (
           <button
             key={tab.key}
-            onClick={() => setActiveTab(tab.key as any)}
-            className={`flex items-center gap-2 px-5 py-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap`}
-            style={{
-              borderColor: activeTab === tab.key ? 'var(--color-emerald)' : 'transparent',
-              color: activeTab === tab.key ? 'var(--color-emerald)' : 'var(--color-ink-muted)',
-              fontWeight: activeTab === tab.key ? 600 : 500,
-            }}
+            onClick={() => { setActiveTab(tab.key as typeof activeTab); setFeedback(null) }}
+            className={`flex items-center gap-2 px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
+              activeTab === tab.key
+                ? 'border-[#168568] text-emerald-500'
+                : 'border-transparent hover:text-emerald-500'
+            }`}
+            style={{ color: activeTab === tab.key ? '#10B981' : 'var(--color-ink-muted)' }}
           >
-            <tab.icon size={16} />
+            <tab.icon size={15} />
             {tab.label}
           </button>
         ))}
       </div>
 
-      {savedMessage && (
-        <div className="flex items-center gap-2 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold animate-fade-in">
-          <Check size={16} className="text-emerald-600" />
-          {savedMessage}
+      {feedback && (
+        <div
+          className="flex items-center gap-2 p-3.5 rounded-xl border text-xs font-semibold"
+          style={{
+            backgroundColor: feedback.type === 'success' ? 'rgba(22, 133, 104, 0.15)' : 'rgba(239, 68, 68, 0.12)',
+            borderColor: feedback.type === 'success' ? '#168568' : 'rgba(239, 68, 68, 0.35)',
+            color: feedback.type === 'success' ? '#10B981' : '#F87171',
+          }}
+        >
+          {feedback.type === 'success' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
+          {feedback.message}
         </div>
       )}
 
-      {/* Tab Contents */}
+      {/* Tab: Agency Profile */}
       {activeTab === 'agency' && (
-        <form onSubmit={handleSave} className="card space-y-5">
-          <div className="border-b pb-3" style={{ borderColor: 'var(--color-border)' }}>
-            <h2 className="text-sm font-bold" style={{ color: 'var(--color-ink)' }}>Agency Information</h2>
-            <p className="text-xs" style={{ color: 'var(--color-ink-muted)' }}>Organization identity displayed on invoices, listings, and customer emails</p>
+        <form onSubmit={handleSaveAgency} className="card p-6 space-y-5">
+          <div className="border-b pb-3 flex items-center justify-between gap-2" style={{ borderColor: 'var(--color-border)' }}>
+            <div>
+              <h3 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--color-ink)' }}>Agency Organization Identity</h3>
+              <p className="text-xs mt-0.5" style={{ color: 'var(--color-ink-muted)' }}>Primary brokerage branding displayed on listings and customer communications.</p>
+            </div>
+            {!isAdmin && (
+              <span className="text-[11px] px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/25 font-semibold">
+                Admin Edit Only
+              </span>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--color-ink)' }}>Agency Legal Name *</label>
-              <input type="text" required value={agencyName} onChange={e => setAgencyName(e.target.value)} style={inputStyle} />
+              <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Agency Trading Name *</label>
+              <input
+                required
+                disabled={!isAdmin || isSaving}
+                value={agencyName}
+                onChange={e => setAgencyName(e.target.value)}
+                className="luxury-input text-xs disabled:opacity-60"
+              />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--color-ink)' }}>City / Region *</label>
-              <input type="text" required value={agencyCity} onChange={e => setAgencyCity(e.target.value)} style={inputStyle} />
+              <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Official Contact Email</label>
+              <input
+                type="email"
+                disabled={!isAdmin || isSaving}
+                value={agencyEmail}
+                onChange={e => setAgencyEmail(e.target.value)}
+                placeholder="contact@youragency.com"
+                className="luxury-input text-xs disabled:opacity-60"
+              />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--color-ink)' }}>Contact Email *</label>
-              <input type="email" required value={agencyEmail} onChange={e => setAgencyEmail(e.target.value)} style={inputStyle} />
+              <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Primary Switchboard Phone</label>
+              <input
+                type="tel"
+                disabled={!isAdmin || isSaving}
+                value={agencyPhone}
+                onChange={e => setAgencyPhone(e.target.value)}
+                placeholder="+91 98765 43210"
+                className="luxury-input text-xs disabled:opacity-60"
+              />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--color-ink)' }}>Contact Phone *</label>
-              <input type="tel" required value={agencyPhone} onChange={e => setAgencyPhone(e.target.value)} style={inputStyle} />
+              <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Primary City HQ</label>
+              <input
+                disabled={!isAdmin || isSaving}
+                value={agencyCity}
+                onChange={e => setAgencyCity(e.target.value)}
+                placeholder="e.g. Coimbatore"
+                className="luxury-input text-xs disabled:opacity-60"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Registered Office Address</label>
+              <input
+                disabled={!isAdmin || isSaving}
+                value={agencyAddress}
+                onChange={e => setAgencyAddress(e.target.value)}
+                placeholder="Street address, landmark, pin code"
+                className="luxury-input text-xs disabled:opacity-60"
+              />
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--color-ink)' }}>Headquarters Address</label>
-            <input type="text" value={agencyAddress} onChange={e => setAgencyAddress(e.target.value)} style={inputStyle} />
-          </div>
-
-          <div className="flex justify-end pt-3">
-            <button
-              type="submit"
-              className="flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold text-white transition-opacity hover:opacity-90"
-              style={{ background: 'var(--color-emerald)' }}
-            >
-              <Save size={15} /> Save Changes
-            </button>
-          </div>
+          {isAdmin && (
+            <div className="flex justify-end pt-2">
+              <button type="submit" disabled={isSaving} className="btn-primary text-xs px-5 py-2 font-semibold inline-flex items-center gap-1.5">
+                {isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                {isSaving ? 'Saving…' : 'Save Agency Settings'}
+              </button>
+            </div>
+          )}
         </form>
       )}
 
+      {/* Tab: Personal Account */}
       {activeTab === 'profile' && (
-        <form onSubmit={handleSave} className="card space-y-5">
+        <form onSubmit={handleSaveProfile} className="card p-6 space-y-5">
           <div className="border-b pb-3" style={{ borderColor: 'var(--color-border)' }}>
-            <h2 className="text-sm font-bold" style={{ color: 'var(--color-ink)' }}>Personal Account Details</h2>
-            <p className="text-xs" style={{ color: 'var(--color-ink-muted)' }}>Manage your staff credentials and personal info</p>
+            <h3 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--color-ink)' }}>Your Agent Profile</h3>
+            <p className="text-xs mt-0.5" style={{ color: 'var(--color-ink-muted)' }}>Personal broker credentials and public inquiry contact details.</p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--color-ink)' }}>Full Name *</label>
-              <input type="text" required value={fullName} onChange={e => setFullName(e.target.value)} style={inputStyle} />
+              <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Full Name *</label>
+              <input
+                required
+                disabled={isSaving}
+                value={fullName}
+                onChange={e => setFullName(e.target.value)}
+                className="luxury-input text-xs"
+              />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--color-ink)' }}>Email Address *</label>
-              <input type="email" required value={userEmail} onChange={e => setUserEmail(e.target.value)} style={inputStyle} />
+              <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Login Email Address</label>
+              <input
+                type="email"
+                disabled
+                value={userEmail}
+                className="luxury-input text-xs opacity-60 cursor-not-allowed"
+              />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--color-ink)' }}>Mobile Phone</label>
-              <input type="tel" value={userPhone} onChange={e => setUserPhone(e.target.value)} style={inputStyle} />
+              <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Direct Mobile Line</label>
+              <input
+                type="tel"
+                disabled={isSaving}
+                value={userPhone}
+                onChange={e => setUserPhone(e.target.value)}
+                className="luxury-input text-xs"
+              />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--color-ink)' }}>Assigned Role</label>
-              <input type="text" disabled value={user?.role?.toUpperCase() ?? 'ADMIN'} style={{ ...inputStyle, background: 'var(--color-ivory)', cursor: 'not-allowed' }} />
+              <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Assigned Role</label>
+              <input
+                disabled
+                value={user?.role?.toUpperCase() || 'AGENT'}
+                className="luxury-input text-xs opacity-60 font-bold"
+              />
             </div>
           </div>
 
-          <div className="flex justify-end pt-3">
-            <button
-              type="submit"
-              className="flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold text-white transition-opacity hover:opacity-90"
-              style={{ background: 'var(--color-emerald)' }}
-            >
-              <Save size={15} /> Save Profile
+          <div className="flex justify-end pt-2">
+            <button type="submit" disabled={isSaving} className="btn-primary text-xs px-5 py-2 font-semibold inline-flex items-center gap-1.5">
+              {isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+              {isSaving ? 'Updating…' : 'Update Profile'}
             </button>
           </div>
         </form>
       )}
 
+      {/* Tab: Notifications */}
       {activeTab === 'notifications' && (
-        <form onSubmit={handleSave} className="card space-y-5">
+        <form onSubmit={handleSaveNotifications} className="card p-6 space-y-5">
           <div className="border-b pb-3" style={{ borderColor: 'var(--color-border)' }}>
-            <h2 className="text-sm font-bold" style={{ color: 'var(--color-ink)' }}>Notification Preferences</h2>
-            <p className="text-xs" style={{ color: 'var(--color-ink-muted)' }}>Choose when and how EstateFlow notifies you</p>
+            <h3 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--color-ink)' }}>Operational Alert Preferences</h3>
+            <p className="text-xs mt-0.5" style={{ color: 'var(--color-ink-muted)' }}>Control browser and system triggers for incoming agency events.</p>
           </div>
 
           <div className="space-y-4">
-            {[
-              {
-                id: 'lead',
-                label: 'New Lead Assignment',
-                desc: 'Receive alerts when a buyer enquiry is allocated to you',
-                checked: notifyNewLead,
-                set: setNotifyNewLead
-              },
-              {
-                id: 'tour',
-                label: 'Site Visit Reminders',
-                desc: 'Alerts 1 hour before scheduled customer property visits',
-                checked: notifyTour,
-                set: setNotifyTour
-              },
-              {
-                id: 'task',
-                label: 'Overdue Task Alerts',
-                desc: 'Immediate warning when follow-ups miss their deadline',
-                checked: notifyTaskOverdue,
-                set: setNotifyTaskOverdue
-              },
-              {
-                id: 'summary',
-                label: 'Daily Morning Executive Brief',
-                desc: 'Email summary of deals in pipeline, tours today, and team KPIs',
-                checked: notifyDailySummary,
-                set: setNotifyDailySummary
-              },
-            ].map(item => (
-              <label key={item.id} className="flex items-start gap-3 cursor-pointer p-3 rounded-lg border hover:bg-gray-50/50 transition-colors" style={{ borderColor: 'var(--color-border)' }}>
-                <input
-                  type="checkbox"
-                  checked={item.checked}
-                  onChange={e => item.set(e.target.checked)}
-                  className="mt-1 accent-emerald-700"
-                />
-                <div>
-                  <div className="text-xs font-bold" style={{ color: 'var(--color-ink)' }}>{item.label}</div>
-                  <div className="text-xs" style={{ color: 'var(--color-ink-muted)' }}>{item.desc}</div>
-                </div>
-              </label>
-            ))}
+            <label className="flex items-center justify-between p-3.5 rounded-xl border cursor-pointer" style={{ backgroundColor: 'var(--color-surface-elevated)', borderColor: 'var(--color-border)' }}>
+              <div>
+                <span className="text-xs font-semibold block" style={{ color: 'var(--color-ink)' }}>New Customer Enquiry</span>
+                <span className="text-[11px]" style={{ color: 'var(--color-ink-muted)' }}>Receive real-time notifications when a website or portal lead arrives</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={notifyNewLead}
+                onChange={e => setNotifyNewLead(e.target.checked)}
+                className="rounded accent-[#168568] scale-125"
+              />
+            </label>
+
+            <label className="flex items-center justify-between p-3.5 rounded-xl border cursor-pointer" style={{ backgroundColor: 'var(--color-surface-elevated)', borderColor: 'var(--color-border)' }}>
+              <div>
+                <span className="text-xs font-semibold block" style={{ color: 'var(--color-ink)' }}>Site Visit Reminders</span>
+                <span className="text-[11px]" style={{ color: 'var(--color-ink-muted)' }}>Alert showing agents 2 hours before confirmed property inspections</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={notifyTour}
+                onChange={e => setNotifyTour(e.target.checked)}
+                className="rounded accent-[#168568] scale-125"
+              />
+            </label>
+
+            <label className="flex items-center justify-between p-3.5 rounded-xl border cursor-pointer" style={{ backgroundColor: 'var(--color-surface-elevated)', borderColor: 'var(--color-border)' }}>
+              <div>
+                <span className="text-xs font-semibold block" style={{ color: 'var(--color-ink)' }}>Overdue Follow-up Escalation</span>
+                <span className="text-[11px]" style={{ color: 'var(--color-ink-muted)' }}>Flag tasks past their due date to agency management</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={notifyTaskOverdue}
+                onChange={e => setNotifyTaskOverdue(e.target.checked)}
+                className="rounded accent-[#168568] scale-125"
+              />
+            </label>
           </div>
 
-          <div className="flex justify-end pt-3">
-            <button
-              type="submit"
-              className="flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold text-white transition-opacity hover:opacity-90"
-              style={{ background: 'var(--color-emerald)' }}
-            >
-              <Save size={15} /> Save Preferences
+          <div className="flex justify-end pt-2">
+            <button type="submit" disabled={isSaving} className="btn-primary text-xs px-5 py-2 font-semibold inline-flex items-center gap-1.5">
+              {isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+              {isSaving ? 'Saving…' : 'Save Notification Rules'}
             </button>
           </div>
         </form>
       )}
 
+      {/* Tab: Database & Supabase */}
       {activeTab === 'database' && (
-        <form onSubmit={handleSave} className="card space-y-5">
-          <div className="border-b pb-3" style={{ borderColor: 'var(--color-border)' }}>
-            <h2 className="text-sm font-bold" style={{ color: 'var(--color-ink)' }}>Supabase PostgreSQL Backend</h2>
-            <p className="text-xs" style={{ color: 'var(--color-ink-muted)' }}>Configure connection strings and row-level-security credentials</p>
-          </div>
-
-          <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 space-y-1">
-            <div className="font-bold flex items-center gap-1.5">
-              <Check size={14} className="text-emerald-600" />
-              Demo Environment Active
+        <div className="card p-6 space-y-5">
+          <div className="border-b pb-3 flex items-center justify-between" style={{ borderColor: 'var(--color-border)' }}>
+            <div>
+              <h3 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--color-ink)' }}>Supabase Cloud Database & RLS</h3>
+              <p className="text-xs mt-0.5" style={{ color: 'var(--color-ink-muted)' }}>Manage live connection parameters and tenant isolation policies.</p>
             </div>
-            <p>
-              When remote credentials are not specified, EstateFlow seamlessly loads realistic Indian real estate seed data with full local interactivity.
-            </p>
+            <div
+              className="flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border"
+              style={{
+                backgroundColor: isConfigured && !isDemoSandbox ? 'rgba(16, 185, 129, 0.15)' : 'rgba(198, 168, 117, 0.15)',
+                borderColor: isConfigured && !isDemoSandbox ? '#10B981' : 'var(--color-champagne)',
+                color: isConfigured && !isDemoSandbox ? '#10B981' : 'var(--color-champagne)',
+              }}
+            >
+              <ShieldCheck size={14} />
+              {isDemoSandbox ? 'Demo Sandbox Active' : isConfigured ? 'Connected to Remote Supabase' : 'Supabase Unconfigured'}
+            </div>
           </div>
 
           <div className="space-y-4">
             <div>
-              <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--color-ink)' }}>VITE_SUPABASE_URL</label>
+              <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>VITE_SUPABASE_URL</label>
               <input
-                type="text"
+                readOnly
                 value={supabaseUrl}
-                onChange={e => setSupabaseUrl(e.target.value)}
-                style={inputStyle}
-                placeholder="https://xyz.supabase.co"
+                className="luxury-input text-xs font-mono"
+                style={{ color: 'var(--color-ink)' }}
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--color-ink)' }}>VITE_SUPABASE_ANON_KEY</label>
+              <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>VITE_SUPABASE_ANON_KEY (Public)</label>
               <input
-                type="password"
+                readOnly
                 value={supabaseKey}
-                onChange={e => setSupabaseKey(e.target.value)}
-                style={inputStyle}
-                placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+                className="luxury-input text-xs font-mono"
+                style={{ color: 'var(--color-ink)' }}
               />
             </div>
-          </div>
 
-          <div className="flex justify-end pt-3">
-            <button
-              type="submit"
-              className="flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold text-white transition-opacity hover:opacity-90"
-              style={{ background: 'var(--color-emerald)' }}
-            >
-              <Save size={15} /> Update Connection
-            </button>
+            <div className="p-4 rounded-xl border text-xs space-y-2" style={{ backgroundColor: 'var(--color-surface-elevated)', borderColor: 'var(--color-border)', color: 'var(--color-ink-secondary)' }}>
+              <div className="font-semibold flex items-center gap-2" style={{ color: 'var(--color-ink)' }}>
+                <Database size={15} className="text-emerald-500" />
+                Database Schema Migrations
+              </div>
+              <p className="text-[11px] leading-relaxed" style={{ color: 'var(--color-ink-muted)' }}>
+                Database migrations are stored in <code className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-black/40 text-emerald-500 font-mono">supabase/migrations</code>:
+              </p>
+              <ul className="list-disc list-inside space-y-1 text-[11px] font-mono" style={{ color: 'var(--color-ink-secondary)' }}>
+                <li>001_initial_schema.sql — 12 tables, indexes & enums</li>
+                <li>002_rls_policies.sql — Multi-tenant tenant-level Row Level Security</li>
+                <li>003_seed_demo.sql — 2026 realistic Indian real estate seed data</li>
+                <li>004_agency_onboarding.sql — Multi-tenant onboarding, team invitations & RPCs</li>
+                <li>005_auth_trigger_and_tenant_security.sql — Atomic registration trigger & anti-tampering</li>
+              </ul>
+            </div>
           </div>
-        </form>
+        </div>
       )}
     </div>
   )

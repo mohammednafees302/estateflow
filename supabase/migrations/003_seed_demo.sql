@@ -1,5 +1,16 @@
 -- EstateFlow: Centralized Real Estate Agency Management CRM
--- Migration 003: Realistic Indian Real Estate Seed Data
+-- Migration 003: Realistic Indian Real Estate Seed Data (LOCAL DEVELOPMENT ONLY)
+--
+-- ==============================================================================
+-- ⚠️ WARNING: DO NOT EXECUTE ON LIVE PRODUCTION SUPABASE DATABASES!
+-- ==============================================================================
+-- In hosted Supabase, `profiles.id` has a foreign key referencing `auth.users(id)`.
+-- Executing this script with static mock UUIDs will fail with a foreign key violation
+-- unless matching users already exist in `auth.users`.
+--
+-- In production, genuine multi-tenant agencies are provisioned dynamically upon
+-- registration via `/signup` using Migration 005 (`handle_new_user_registration`).
+-- ==============================================================================
 
 -- ── 1. Create Demo Agency ──
 INSERT INTO agencies (id, name, slug, phone, email, address, city, state)
@@ -54,7 +65,7 @@ VALUES
 (
     'p0000000-0000-0000-0000-000000000001',
     'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
-    'NR-2024-0042',
+    'NR-2026-0042',
     'Prestige Green Meadows Villa',
     'Exquisite 4-BHK duplex villa overlooking private garden with contemporary Italian marble and home automation.',
     'villa', 'sale', 38500000.00, TRUE,
@@ -66,7 +77,7 @@ VALUES
 (
     'p0000000-0000-0000-0000-000000000002',
     'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
-    'NR-2024-0078',
+    'NR-2026-0078',
     'Sobha Emerald Luxury Apartment',
     'High-rise 3-BHK flat on the 14th floor offering panoramic Nilgiri views and 2 covered stilt parking spots.',
     'apartment', 'sale', 16500000.00, FALSE,
@@ -78,7 +89,7 @@ VALUES
 (
     'p0000000-0000-0000-0000-000000000003',
     'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
-    'NR-2024-0115',
+    'NR-2026-0115',
     'Bhavani Riverfront Commercial Tech Park',
     'Grade-A Warm Shell commercial floorplate suitable for IT / BPO / Regional Corporate Headquarters.',
     'commercial', 'lease', 280000.00, TRUE,
@@ -90,7 +101,7 @@ VALUES
 (
     'p0000000-0000-0000-0000-000000000004',
     'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
-    'NR-2024-0189',
+    'NR-2026-0189',
     'Koramangala 4th Block Independent House',
     'Prime residential asset located in heart of Koramangala, suitable for boutique tech firm or luxury residential.',
     'independent_house', 'sale', 72000000.00, FALSE,

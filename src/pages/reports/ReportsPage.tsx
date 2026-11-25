@@ -1,35 +1,107 @@
-import React, { useState, useMemo } from 'react'
+import React, { useState, useMemo, useEffect, useCallback } from 'react'
+import { Link } from 'react-router-dom'
 import {
-  Download, Printer, TrendingUp, DollarSign, Users, Building2,
-  Calendar, CheckCircle, PieChart as PieChartIcon, BarChart2
+  Download, Printer, ShieldAlert, ArrowLeft, Loader2, AlertCircle
 } from 'lucide-react'
 import {
-  ResponsiveContainer, AreaChart, Area, BarChart, Bar,
-  PieChart, Pie, Cell, XAxis, YAxis, Tooltip, CartesianGrid, Legend
+  ResponsiveContainer, AreaChart, Area, PieChart, Pie, Cell,
+  XAxis, YAxis, Tooltip, CartesianGrid
 } from 'recharts'
 import {
-  DEMO_MONTHLY_REVENUE, DEMO_LEAD_FUNNEL, DEMO_PROPERTIES,
-  DEMO_LEADS, DEMO_MEMBERS, DEMO_TASKS, DEMO_SITE_VISITS
-} from '@/lib/demo/data'
+  propertiesService, leadsService, visitsService, teamService
+} from '@/services'
+import {
+  filterRecordsByPeriod,
+  computeMonthlyRevenue,
+  computeAcquisitionChannels,
+  computeAgentPerformance,
+} from '@/lib/analytics'
+import { useAuth } from '@/contexts/AuthContext'
 import { formatINR } from '@/lib/utils'
+import type { AgencyMember, Lead, Property, SiteVisit } from '@/types/database.types'
 
 const STATUS_COLORS: Record<string, string> = {
-  available: '#10B981',
-  under_offer: '#F59E0B',
-  sold: '#3B82F6',
-  rented: '#8B5CF6',
+  available: '#168568',
+  under_offer: '#C6A875',
+  sold: '#8B5CF6',
+  rented: '#3B82F6',
   archived: '#6B7280',
 }
 
-const SOURCE_COLORS = ['#176B52', '#3B82F6', '#F59E0B', '#8B5CF6', '#EC4899', '#6366F1']
+const CustomChartTooltip = ({ active, payload, label }: any) => {
+  if (active && payload && payload.length) {
+    return (
+      <div
+        className="p-3 rounded-xl border shadow-xl text-xs space-y-1 z-50 backdrop-blur-md"
+        style={{ backgroundColor: 'var(--color-surface)', borderColor: 'var(--color-border-strong)', color: 'var(--color-ink)' }}
+      >
+        <div className="font-semibold pb-1 border-b" style={{ borderColor: 'var(--color-border)', color: 'var(--color-ink)' }}>
+          {label}
+        </div>
+        {payload.map((p: any, i: number) => (
+          <div key={i} className="flex items-center justify-between gap-4">
+            <span className="flex items-center gap-1.5" style={{ color: 'var(--color-ink-muted)' }}>
+              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: p.color || p.fill }} />
+              {p.name}:
+            </span>
+            <span className="font-bold" style={{ color: 'var(--color-ink)' }}>
+              {p.name.toLowerCase().includes('revenue') || p.name.toLowerCase().includes('value')
+                ? formatINR(p.value)
+                : p.value}
+            </span>
+          </div>
+        ))}
+      </div>
+    )
+  }
+  return null
+}
 
 export function ReportsPage() {
-  const [timeRange, setTimeRange] = useState<'30d' | 'quarter' | 'year' | 'all'>('year')
+  const { user, isDemoSandbox } = useAuth()
+  const [timeRange, setTimeRange] = useState<'30d' | 'quarter' | 'year' | 'all'>('all')
+  const [properties, setProperties] = useState<Property[]>([])
+  const [leads, setLeads] = useState<Lead[]>([])
+  const [members, setMembers] = useState<AgencyMember[]>([])
+  const [visits, setVisits] = useState<SiteVisit[]>([])
+  const [isLoading, setIsLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
-  // Properties breakdown
+  const loadReportsData = useCallback(async () => {
+    setIsLoading(true)
+    setError(null)
+    try {
+      const [propsData, leadsData, teamData, visitsData] = await Promise.all([
+        propertiesService.fetchProperties(),
+        leadsService.fetchLeads(),
+        teamService.fetchTeamMembers(),
+        visitsService.fetchVisits(),
+      ])
+      setProperties(propsData)
+      setLeads(leadsData)
+      setMembers(teamData)
+      setVisits(visitsData)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load agency reports.')
+    } finally {
+      setIsLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (user?.role === 'admin') {
+      loadReportsData()
+    } else {
+      setIsLoading(false)
+    }
+  }, [user?.role, isDemoSandbox, loadReportsData])
+
+  const filteredLeads = useMemo(() => filterRecordsByPeriod(leads, timeRange), [leads, timeRange])
+  const filteredVisits = useMemo(() => filterRecordsByPeriod(visits, timeRange), [visits, timeRange])
+
   const propertyStatusData = useMemo(() => {
     const counts: Record<string, number> = {}
-    DEMO_PROPERTIES.forEach(p => {
+    properties.forEach(p => {
       counts[p.status] = (counts[p.status] || 0) + 1
     })
     return Object.entries(counts).map(([name, value]) => ({
@@ -37,60 +109,70 @@ export function ReportsPage() {
       value,
       color: STATUS_COLORS[name] || '#6B7280',
     }))
-  }, [])
+  }, [properties])
 
-  // Lead Sources breakdown
-  const leadSourceData = useMemo(() => {
-    const counts: Record<string, number> = {}
-    DEMO_LEADS.forEach(l => {
-      counts[l.source] = (counts[l.source] || 0) + 1
-    })
-    return Object.entries(counts).map(([name, value], i) => ({
-      name: name.replace('_', ' ').toUpperCase(),
-      value,
-      color: SOURCE_COLORS[i % SOURCE_COLORS.length],
-    }))
-  }, [])
+  const leadSourceData = useMemo(
+    () => computeAcquisitionChannels(filteredLeads),
+    [filteredLeads]
+  )
 
-  // Agent Performance summary
-  const agentPerformance = useMemo(() => {
-    return DEMO_MEMBERS.map(m => {
-      const assignedLeads = DEMO_LEADS.filter(l => l.assigned_agent_id === m.user_id)
-      const convertedLeads = assignedLeads.filter(l => l.stage === 'converted')
-      const assignedVisits = DEMO_SITE_VISITS.filter(v => v.agent_id === m.user_id)
-      const completedVisits = assignedVisits.filter(v => v.status === 'completed')
-      const totalVolume = assignedLeads.reduce((acc, l) => acc + (l.budget_max || l.budget_min || 0), 0)
+  const monthlyRevenue = useMemo(
+    () => computeMonthlyRevenue(properties, filteredLeads, isDemoSandbox),
+    [properties, filteredLeads, isDemoSandbox]
+  )
 
-      return {
-        id: m.user_id,
-        name: m.profile?.full_name ?? 'Agent',
-        role: m.role,
-        leads: assignedLeads.length,
-        conversions: convertedLeads.length,
-        conversionRate: assignedLeads.length > 0 ? ((convertedLeads.length / assignedLeads.length) * 100).toFixed(1) : '0',
-        siteVisits: completedVisits.length,
-        pipelineValue: totalVolume,
-      }
-    })
-  }, [])
+  const totalRevenue = useMemo(
+    () => monthlyRevenue.reduce((sum, m) => sum + (Number(m.revenue) || 0), 0),
+    [monthlyRevenue]
+  )
 
-  // Export CSV
-  const handleExportCSV = () => {
+  const agentPerformance = useMemo(
+    () => computeAgentPerformance(members, filteredLeads, filteredVisits),
+    [members, filteredLeads, filteredVisits]
+  )
+
+  // Role Protection Guard (after all hooks)
+  if (user && user.role !== 'admin') {
+    return (
+      <div className="fade-in max-w-md mx-auto my-16 text-center card p-8 border-red-500/20">
+        <div
+          className="w-14 h-14 rounded-full flex items-center justify-center mx-auto mb-4 border"
+          style={{ backgroundColor: 'rgba(239, 68, 68, 0.15)', borderColor: 'rgba(239, 68, 68, 0.3)', color: '#EF4444' }}
+        >
+          <ShieldAlert size={28} />
+        </div>
+        <h2 className="text-lg font-bold mb-1" style={{ color: 'var(--color-ink)' }}>Access Restricted</h2>
+        <p className="text-xs mb-6 leading-relaxed" style={{ color: 'var(--color-ink-muted)' }}>
+          The Financial Analytics and Agency Performance Reports module requires <strong>Administrator</strong> privileges. Your active role is <span className="uppercase font-semibold text-amber-500">{user.role}</span>.
+        </p>
+        <Link to="/dashboard" className="btn-primary text-xs w-full py-2.5 font-semibold">
+          <ArrowLeft size={14} /> Return to Dashboard
+        </Link>
+      </div>
+    )
+  }
+
+  function handleExportCSV() {
     const headers = ['Metric', 'Category', 'Value', 'Details']
     const rows: string[][] = []
 
-    rows.push(['Properties', 'Total', String(DEMO_PROPERTIES.length), 'Active inventory'])
+    rows.push(['Properties', 'Total', String(properties.length), 'Active inventory assets'])
     propertyStatusData.forEach(p => {
-      rows.push(['Property Status', p.name, String(p.value), 'Properties in this status'])
+      rows.push(['Property Status', p.name, String(p.value), 'Properties in status'])
     })
 
-    rows.push(['Leads', 'Total', String(DEMO_LEADS.length), 'All captured leads'])
+    rows.push(['Leads', 'Total', String(filteredLeads.length), `Captured inquiries (${timeRange})`])
     leadSourceData.forEach(s => {
       rows.push(['Lead Source', s.name, String(s.value), 'Leads from source'])
     })
 
     agentPerformance.forEach(a => {
-      rows.push(['Agent Performance', a.name, `${a.conversions} closed`, `${a.conversionRate}% conv rate, ${formatINR(a.pipelineValue)} pipeline`])
+      rows.push([
+        'Agent Performance',
+        a.name,
+        `${a.conversions} closed`,
+        `${a.conversionRate}% conversion, ${formatINR(a.pipelineValue)} pipeline`,
+      ])
     })
 
     const csvContent = 'data:text/csv;charset=utf-8,' +
@@ -99,255 +181,201 @@ export function ReportsPage() {
     const encodedUri = encodeURI(csvContent)
     const link = document.createElement('a')
     link.setAttribute('href', encodedUri)
-    link.setAttribute('download', `estateflow-analytics-report-${new Date().toISOString().split('T')[0]}.csv`)
+    link.setAttribute('download', `EstateFlow_Executive_Report_${new Date().toISOString().split('T')[0]}.csv`)
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
   }
 
-  const handlePrint = () => {
+  function handlePrint() {
     window.print()
   }
 
   return (
     <div className="fade-in space-y-6">
       {/* Header */}
-      <div className="page-header">
-        <div className="page-header-left">
-          <h1 className="text-heading-2" style={{ color: 'var(--color-ink)' }}>Reports & Analytics</h1>
-          <p className="text-sm" style={{ color: 'var(--color-ink-muted)' }}>
-            Agency performance indicators, revenue velocity, conversion funnels, and agent productivity
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b" style={{ borderColor: 'var(--color-border)' }}>
+        <div>
+          <div className="flex items-center gap-2">
+            <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--color-ink)' }}>Reports & Business Intelligence</h1>
+            <span className="text-xs px-2.5 py-0.5 rounded-full font-bold border" style={{ backgroundColor: 'var(--color-surface-elevated)', borderColor: 'var(--color-border)', color: '#10B981' }}>
+              Agency Analytics
+            </span>
+          </div>
+          <p className="text-xs mt-0.5" style={{ color: 'var(--color-ink-muted)' }}>
+            Audit portfolio performance, broker yield, lead sources, and transacted deal values.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={handlePrint}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm border font-medium bg-white hover:bg-gray-50 transition-colors shadow-sm"
-            style={{ borderColor: 'var(--color-border)', color: 'var(--color-ink)' }}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={timeRange}
+            onChange={e => setTimeRange(e.target.value as typeof timeRange)}
+            className="luxury-select text-xs"
           >
-            <Printer size={15} /> Print
-          </button>
+            <option value="all">All Time</option>
+            <option value="year">Year to Date</option>
+            <option value="quarter">Last 90 Days</option>
+            <option value="30d">Last 30 Days</option>
+          </select>
+
           <button
             onClick={handleExportCSV}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold text-white transition-opacity hover:opacity-90 shadow-sm"
-            style={{ background: 'var(--color-emerald)' }}
+            className="btn-secondary text-xs px-3.5 py-2 font-semibold inline-flex items-center gap-1.5"
           >
-            <Download size={15} /> Export CSV
+            <Download size={14} /> Export CSV
+          </button>
+          <button
+            onClick={handlePrint}
+            className="btn-secondary text-xs px-3.5 py-2 font-semibold inline-flex items-center gap-1.5"
+          >
+            <Printer size={14} /> Print Audit
           </button>
         </div>
       </div>
 
-      {/* Date Filter selector */}
-      <div className="card flex items-center justify-between flex-wrap gap-4 py-3">
-        <div className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--color-ink-muted)' }}>
-          Reporting Period:
+      {error && (
+        <div className="p-3.5 rounded-xl border text-xs flex items-center gap-2 text-red-400 border-red-500/30 bg-red-500/10">
+          <AlertCircle size={15} className="flex-shrink-0" />
+          <span>{error}</span>
         </div>
-        <div className="flex gap-2">
-          {[
-            { key: '30d', label: 'Last 30 Days' },
-            { key: 'quarter', label: 'This Quarter' },
-            { key: 'year', label: 'This Year' },
-            { key: 'all', label: 'All Time' },
-          ].map(opt => (
-            <button
-              key={opt.key}
-              onClick={() => setTimeRange(opt.key as any)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                timeRange === opt.key
-                  ? 'text-white'
-                  : 'border text-gray-600 hover:bg-gray-50'
-              }`}
-              style={{
-                background: timeRange === opt.key ? 'var(--color-emerald)' : 'transparent',
-                borderColor: timeRange === opt.key ? 'var(--color-emerald)' : 'var(--color-border)',
-              }}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      )}
 
-      {/* Financial Overview Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="card">
-          <div className="flex items-center justify-between text-xs font-medium" style={{ color: 'var(--color-ink-muted)' }}>
-            <span>Booked Deal Value</span>
-            <DollarSign size={16} style={{ color: '#2563EB' }} />
-          </div>
-          <div className="text-2xl font-bold mt-2" style={{ color: '#2563EB' }}>₹12.4 Cr</div>
-          <div className="text-xs mt-1 text-emerald-600 font-medium">+18.5% vs previous period</div>
+      {isLoading ? (
+        <div className="card py-16 flex items-center justify-center gap-2 text-xs" style={{ color: 'var(--color-ink-muted)' }}>
+          <Loader2 size={16} className="animate-spin text-emerald-500" /> Generating executive analytics…
         </div>
+      ) : (
+        <>
+          {/* Row 1: Revenue & Inventory Status */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="card lg:col-span-2 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--color-ink)' }}>Transacted Deal Revenue</h3>
+                  <p className="text-xs mt-0.5" style={{ color: 'var(--color-ink-muted)' }}>Historical monthly closed deal values</p>
+                </div>
+                <span className="text-xs font-bold" style={{ color: 'var(--color-champagne)' }}>
+                  {formatINR(totalRevenue)} Total
+                </span>
+              </div>
 
-        <div className="card">
-          <div className="flex items-center justify-between text-xs font-medium" style={{ color: 'var(--color-ink-muted)' }}>
-            <span>Realized Revenue (Commission)</span>
-            <TrendingUp size={16} style={{ color: 'var(--color-emerald)' }} />
-          </div>
-          <div className="text-2xl font-bold mt-2" style={{ color: 'var(--color-emerald)' }}>₹24.8 L</div>
-          <div className="text-xs mt-1 text-emerald-600 font-medium">Standard 2.0% agency take-rate</div>
-        </div>
-
-        <div className="card">
-          <div className="flex items-center justify-between text-xs font-medium" style={{ color: 'var(--color-ink-muted)' }}>
-            <span>Avg Lead Conversion Rate</span>
-            <Users size={16} style={{ color: '#8B5CF6' }} />
-          </div>
-          <div className="text-2xl font-bold mt-2" style={{ color: '#8B5CF6' }}>24.2%</div>
-          <div className="text-xs mt-1 text-gray-500">From initial enquiry to closed deal</div>
-        </div>
-
-        <div className="card">
-          <div className="flex items-center justify-between text-xs font-medium" style={{ color: 'var(--color-ink-muted)' }}>
-            <span>Tours Conducted</span>
-            <CheckCircle size={16} style={{ color: '#D97706' }} />
-          </div>
-          <div className="text-2xl font-bold mt-2" style={{ color: '#D97706' }}>
-            {DEMO_SITE_VISITS.filter(v => v.status === 'completed').length} Tours
-          </div>
-          <div className="text-xs mt-1 text-gray-500">92% completion rate</div>
-        </div>
-      </div>
-
-      {/* Revenue Velocity Chart */}
-      <div className="card space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="font-bold text-sm" style={{ color: 'var(--color-ink)' }}>Revenue Trends: Booked Deal Value vs Commission</h3>
-            <p className="text-xs" style={{ color: 'var(--color-ink-muted)' }}>Comparing gross transacted property value with realized agency revenue</p>
-          </div>
-        </div>
-        <div style={{ width: '100%', height: 320 }}>
-          <ResponsiveContainer>
-            <AreaChart data={DEMO_MONTHLY_REVENUE} margin={{ top: 10, right: 20, left: 20, bottom: 0 }}>
-              <defs>
-                <linearGradient id="colorRevenue" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#176B52" stopOpacity={0.8}/>
-                  <stop offset="95%" stopColor="#176B52" stopOpacity={0}/>
-                </linearGradient>
-                <linearGradient id="colorDeals" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#2563EB" stopOpacity={0.8}/>
-                  <stop offset="95%" stopColor="#2563EB" stopOpacity={0}/>
-                </linearGradient>
-              </defs>
-              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E5E7EB" />
-              <XAxis dataKey="month" tickLine={false} axisLine={{ stroke: '#E5E7EB' }} tick={{ fontSize: 12, fill: '#6B7280' }} />
-              <YAxis
-                tickLine={false}
-                axisLine={false}
-                tick={{ fontSize: 12, fill: '#6B7280' }}
-                tickFormatter={(val: number) => `₹${val / 100000}L`}
-              />
-              <Tooltip formatter={(value: any) => [formatINR(Number(value) || 0), '']} />
-              <Legend />
-              <Area type="monotone" dataKey="revenue" name="Realized Commission" stroke="#176B52" strokeWidth={2} fillOpacity={1} fill="url(#colorRevenue)" />
-              <Area type="monotone" dataKey="deals" name="Deals Closed Count" stroke="#2563EB" strokeWidth={2} fillOpacity={0.2} fill="url(#colorDeals)" />
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
-
-      {/* Grid: Lead Funnel & Property Distribution */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Pipeline Conversion Funnel */}
-        <div className="card space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="font-bold text-sm" style={{ color: 'var(--color-ink)' }}>Lead Pipeline Funnel</h3>
-              <p className="text-xs" style={{ color: 'var(--color-ink-muted)' }}>Conversion drop-off across CRM pipeline stages</p>
+              <div className="w-full h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={monthlyRevenue} margin={{ top: 10, right: 10, left: 10, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="reportsRevenueGradient" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#168568" stopOpacity={0.35} />
+                        <stop offset="95%" stopColor="#168568" stopOpacity={0.0} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" vertical={false} />
+                    <XAxis dataKey="month" tick={{ fontSize: 11, fill: 'var(--color-ink-muted)' }} axisLine={{ stroke: 'var(--color-border)' }} tickLine={false} />
+                    <YAxis tickFormatter={v => v === 0 ? '₹0' : formatINR(v)} tick={{ fontSize: 10, fill: 'var(--color-ink-muted)' }} axisLine={false} tickLine={false} width={68} />
+                    <Tooltip content={<CustomChartTooltip />} />
+                    <Area type="monotone" dataKey="revenue" name="Revenue" stroke="#168568" strokeWidth={2.5} fill="url(#reportsRevenueGradient)" />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
             </div>
-            <BarChart2 size={16} style={{ color: 'var(--color-ink-muted)' }} />
-          </div>
 
-          <div style={{ width: '100%', height: 260 }}>
-            <ResponsiveContainer>
-              <BarChart data={DEMO_LEAD_FUNNEL} layout="vertical" margin={{ left: 30, right: 20 }}>
-                <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#E5E7EB" />
-                <XAxis type="number" hide />
-                <YAxis dataKey="stage" type="category" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: '#374151' }} />
-                <Tooltip />
-                <Bar dataKey="count" fill="var(--color-emerald)" radius={[0, 4, 4, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
+            <div className="card space-y-4">
+              <div>
+                <h3 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--color-ink)' }}>Inventory Status</h3>
+                <p className="text-xs mt-0.5" style={{ color: 'var(--color-ink-muted)' }}>Distribution across asset lifecycle</p>
+              </div>
 
-        {/* Lead Source Breakdown */}
-        <div className="card space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="font-bold text-sm" style={{ color: 'var(--color-ink)' }}>Acquisition Channel Share</h3>
-              <p className="text-xs" style={{ color: 'var(--color-ink-muted)' }}>Distribution of inbound customer enquiries</p>
+              {propertyStatusData.length === 0 ? (
+                <div className="py-12 text-center text-xs" style={{ color: 'var(--color-ink-muted)' }}>
+                  No properties registered yet.
+                </div>
+              ) : (
+                <>
+                  <div className="w-full h-44">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie
+                          data={propertyStatusData}
+                          cx="50%"
+                          cy="50%"
+                          innerRadius={45}
+                          outerRadius={68}
+                          paddingAngle={3}
+                          dataKey="value"
+                          stroke="var(--color-surface)"
+                          strokeWidth={2}
+                        >
+                          {propertyStatusData.map((entry, index) => (
+                            <Cell key={`status-${index}`} fill={entry.color} />
+                          ))}
+                        </Pie>
+                        <Tooltip content={<CustomChartTooltip />} />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  </div>
+
+                  <div className="space-y-1.5 pt-2 border-t" style={{ borderColor: 'var(--color-border)' }}>
+                    {propertyStatusData.map(d => (
+                      <div key={d.name} className="flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: d.color }} />
+                          <span className="text-[11px]" style={{ color: 'var(--color-ink-secondary)' }}>{d.name}</span>
+                        </div>
+                        <span className="font-semibold text-[11px]" style={{ color: 'var(--color-ink)' }}>{d.value} Listings</span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
-            <PieChartIcon size={16} style={{ color: 'var(--color-ink-muted)' }} />
           </div>
 
-          <div style={{ width: '100%', height: 260 }}>
-            <ResponsiveContainer>
-              <PieChart>
-                <Pie
-                  data={leadSourceData}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={60}
-                  outerRadius={95}
-                  paddingAngle={4}
-                  dataKey="value"
-                >
-                  {leadSourceData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={entry.color} />
-                  ))}
-                </Pie>
-                <Tooltip />
-                <Legend />
-              </PieChart>
-            </ResponsiveContainer>
+          {/* Row 2: Agent Performance Table */}
+          <div className="card space-y-4">
+            <div>
+              <h3 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--color-ink)' }}>Agent Productivity & Conversion</h3>
+              <p className="text-xs mt-0.5" style={{ color: 'var(--color-ink-muted)' }}>Individual metrics including pipeline management and completed visits</p>
+            </div>
+
+            {agentPerformance.length === 0 ? (
+              <div className="py-8 text-center text-xs" style={{ color: 'var(--color-ink-muted)' }}>
+                No team members recorded yet.
+              </div>
+            ) : (
+              <div className="table-container">
+                <table className="luxury-table">
+                  <thead>
+                    <tr>
+                      <th>Agent</th>
+                      <th>Role</th>
+                      <th>Assigned Leads</th>
+                      <th>Completed Visits</th>
+                      <th>Closed Deals</th>
+                      <th>Conversion Rate</th>
+                      <th>Managed Pipeline Value</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {agentPerformance.map(agent => (
+                      <tr key={agent.id}>
+                        <td className="font-bold text-xs" style={{ color: 'var(--color-ink)' }}>{agent.name}</td>
+                        <td className="text-xs uppercase font-bold" style={{ color: 'var(--color-ink-muted)' }}>{agent.role}</td>
+                        <td className="text-xs" style={{ color: 'var(--color-ink-secondary)' }}>{agent.leads}</td>
+                        <td className="text-xs" style={{ color: 'var(--color-ink-secondary)' }}>{agent.siteVisits}</td>
+                        <td className="text-xs font-bold text-emerald-400">{agent.conversions}</td>
+                        <td className="text-xs font-bold" style={{ color: 'var(--color-ink)' }}>{agent.conversionRate}%</td>
+                        <td className="text-xs font-semibold" style={{ color: 'var(--color-champagne)' }}>
+                          {agent.pipelineValue ? formatINR(agent.pipelineValue) : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
-        </div>
-      </div>
-
-      {/* Agent Performance Table */}
-      <div className="card space-y-4">
-        <div>
-          <h3 className="font-bold text-sm" style={{ color: 'var(--color-ink)' }}>Agent Performance & Productivity</h3>
-          <p className="text-xs" style={{ color: 'var(--color-ink-muted)' }}>Individual agent sales quota, lead closing ratios, and property tour activity</p>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs" style={{ borderCollapse: 'collapse' }}>
-            <thead>
-              <tr className="border-b" style={{ borderColor: 'var(--color-border)', color: 'var(--color-ink-muted)' }}>
-                <th className="py-2.5 px-3 font-semibold">Agent Name</th>
-                <th className="py-2.5 px-3 font-semibold">Role</th>
-                <th className="py-2.5 px-3 font-semibold text-center">Active Leads</th>
-                <th className="py-2.5 px-3 font-semibold text-center">Deals Closed</th>
-                <th className="py-2.5 px-3 font-semibold text-center">Conversion Rate</th>
-                <th className="py-2.5 px-3 font-semibold text-center">Tours Done</th>
-                <th className="py-2.5 px-3 font-semibold text-right">Pipeline Volume</th>
-              </tr>
-            </thead>
-            <tbody>
-              {agentPerformance.map(agent => (
-                <tr key={agent.id} className="border-b hover:bg-gray-50/50 transition-colors" style={{ borderColor: 'var(--color-border)' }}>
-                  <td className="py-3 px-3 font-semibold" style={{ color: 'var(--color-ink)' }}>{agent.name}</td>
-                  <td className="py-3 px-3 capitalize" style={{ color: 'var(--color-ink-muted)' }}>{agent.role}</td>
-                  <td className="py-3 px-3 text-center font-medium">{agent.leads}</td>
-                  <td className="py-3 px-3 text-center font-medium text-emerald-700">{agent.conversions}</td>
-                  <td className="py-3 px-3 text-center">
-                    <span className="px-2 py-0.5 rounded-full font-semibold text-emerald-800 bg-emerald-50">
-                      {agent.conversionRate}%
-                    </span>
-                  </td>
-                  <td className="py-3 px-3 text-center font-medium">{agent.siteVisits}</td>
-                  <td className="py-3 px-3 text-right font-bold" style={{ color: 'var(--color-ink)' }}>
-                    {formatINR(agent.pipelineValue)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+        </>
+      )}
     </div>
   )
 }

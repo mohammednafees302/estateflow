@@ -9,7 +9,7 @@ export type ListingType = 'sale' | 'rent' | 'lease'
 export type FurnishingStatus = 'furnished' | 'semi_furnished' | 'unfurnished'
 
 export type LeadStage = 'new' | 'contacted' | 'qualified' | 'site_visit' | 'negotiation' | 'converted' | 'lost'
-export type LeadPriority = 'low' | 'medium' | 'high'
+export type LeadPriority = 'low' | 'medium' | 'high' | 'urgent'
 export type LeadSource = 'website' | 'referral' | 'social_media' | 'walk_in' | 'phone' | 'portal' | 'newspaper' | 'other'
 
 export type TaskStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled'
@@ -18,6 +18,8 @@ export type TaskPriority = 'low' | 'medium' | 'high' | 'urgent'
 export type VisitStatus = 'scheduled' | 'completed' | 'cancelled' | 'rescheduled'
 
 export type ContactCategory = 'buyer' | 'seller' | 'tenant' | 'investor' | 'owner' | 'other'
+
+export type InvitationStatus = 'pending' | 'accepted' | 'revoked' | 'expired'
 
 export type ActivityEntityType = 'property' | 'lead' | 'contact' | 'task' | 'site_visit'
 export type ActivityAction = 'created' | 'updated' | 'deleted' | 'stage_changed' | 'assigned' | 'note_added' | 'completed' | 'scheduled'
@@ -56,6 +58,19 @@ export interface AgencyMember {
   joined_at: string
   created_at?: string
   profile: Profile
+}
+
+export interface AgencyInvitation {
+  id: string
+  agency_id: string
+  email: string
+  role: UserRole
+  invited_by: string
+  token: string
+  status: InvitationStatus
+  expires_at: string
+  created_at: string
+  accepted_at?: string
 }
 
 export interface Property {
@@ -201,6 +216,7 @@ export interface ActivityLog {
   entity_type: ActivityEntityType
   entity_id: string
   action: ActivityAction
+  description?: string
   metadata?: Record<string, unknown>
   created_at: string
   actor?: Profile

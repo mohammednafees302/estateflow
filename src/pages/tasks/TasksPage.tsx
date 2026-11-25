@@ -1,12 +1,17 @@
-import React, { useState, useMemo } from 'react'
+import React, { useState, useMemo, useEffect, useCallback } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Plus, Search, CheckSquare, Clock, AlertTriangle, CheckCircle2,
-  Calendar, User, Building2, Briefcase, Filter, X
+  Building2, Briefcase, X, Loader2, AlertCircle, Trash2
 } from 'lucide-react'
-import { DEMO_TASKS, DEMO_MEMBERS, DEMO_LEADS, DEMO_PROPERTIES } from '@/lib/demo/data'
-import { formatDate, formatRelativeTime, getPriorityClass, getTaskStatusClass, PRIORITY_LABELS, TASK_STATUS_LABELS } from '@/lib/utils'
-import type { Task, TaskPriority, TaskStatus } from '@/types/database.types'
+import { useAuth } from '@/contexts/AuthContext'
+import { tasksService, teamService, leadsService, propertiesService, activityService } from '@/services'
+import {
+  formatDate, PRIORITY_LABELS, isOverdue
+} from '@/lib/utils'
+import type {
+  AgencyMember, Lead, Property, Task, TaskPriority, TaskStatus
+} from '@/types/database.types'
 
 const STATUS_TABS: { key: string; label: string }[] = [
   { key: 'all', label: 'All Tasks' },
@@ -17,7 +22,17 @@ const STATUS_TABS: { key: string; label: string }[] = [
 ]
 
 export function TasksPage() {
-  const [tasks, setTasks] = useState<Task[]>(DEMO_TASKS)
+  const { user, isDemoSandbox } = useAuth()
+  const isAdmin = user?.role === 'admin'
+
+  const [tasks, setTasks] = useState<Task[]>([])
+  const [members, setMembers] = useState<AgencyMember[]>([])
+  const [leads, setLeads] = useState<Lead[]>([])
+  const [properties, setProperties] = useState<Property[]>([])
+  const [isLoading, setIsLoading] = useState(true)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
   const [activeTab, setActiveTab] = useState<string>('all')
   const [search, setSearch] = useState('')
   const [priorityFilter, setPriorityFilter] = useState<string>('')
@@ -27,17 +42,50 @@ export function TasksPage() {
   // New task form state
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
-  const [assignedTo, setAssignedTo] = useState(DEMO_MEMBERS[0]?.user_id || '')
+  const [assignedTo, setAssignedTo] = useState(user?.id || '')
   const [priority, setPriority] = useState<TaskPriority>('medium')
   const [dueDate, setDueDate] = useState('')
   const [leadId, setLeadId] = useState('')
   const [propertyId, setPropertyId] = useState('')
 
-  const todayStr = new Date().toISOString().split('T')[0]
+  const loadData = useCallback(async () => {
+    setIsLoading(true)
+    setError(null)
+    try {
+      const [tasksData, teamData, leadsData, propsData] = await Promise.all([
+        tasksService.fetchTasks(),
+        teamService.fetchTeamMembers(),
+        leadsService.fetchLeads(),
+        propertiesService.fetchProperties(),
+      ])
+      setTasks(tasksData)
+      setMembers(teamData)
+      setLeads(leadsData)
+      setProperties(propsData)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load tasks.')
+    } finally {
+      setIsLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    loadData()
+    function handleSync() {
+      if (isDemoSandbox) loadData()
+    }
+    window.addEventListener('estateflow_demo_sync', handleSync)
+    return () => window.removeEventListener('estateflow_demo_sync', handleSync)
+  }, [isDemoSandbox, loadData])
+
+  useEffect(() => {
+    if (user?.id && !assignedTo) {
+      setAssignedTo(user.id)
+    }
+  }, [user?.id, assignedTo])
 
   const filteredTasks = useMemo(() => {
     return tasks.filter(task => {
-      // Search
       if (search) {
         const q = search.toLowerCase()
         const matchesTitle = task.title.toLowerCase().includes(q)
@@ -47,380 +95,418 @@ export function TasksPage() {
         if (!matchesTitle && !matchesDesc && !matchesAssignee) return false
       }
 
-      // Priority
       if (priorityFilter && task.priority !== priorityFilter) return false
-
-      // Assignee
       if (assigneeFilter && task.assigned_to !== assigneeFilter) return false
 
-      // Tab filter
-      const isOverdue = task.status !== 'completed' && task.due_date && task.due_date < todayStr
+      const taskIsOverdue = task.status !== 'completed' && task.due_date && isOverdue(task.due_date)
       if (activeTab === 'pending') return task.status === 'pending'
       if (activeTab === 'in_progress') return task.status === 'in_progress'
       if (activeTab === 'completed') return task.status === 'completed'
-      if (activeTab === 'overdue') return isOverdue
+      if (activeTab === 'overdue') return taskIsOverdue
 
       return true
     })
-  }, [tasks, search, priorityFilter, assigneeFilter, activeTab, todayStr])
+  }, [tasks, search, priorityFilter, assigneeFilter, activeTab])
 
   const stats = useMemo(() => {
     const total = tasks.length
     const pending = tasks.filter(t => t.status === 'pending').length
     const inProgress = tasks.filter(t => t.status === 'in_progress').length
     const completed = tasks.filter(t => t.status === 'completed').length
-    const overdue = tasks.filter(t => t.status !== 'completed' && t.due_date && t.due_date < todayStr).length
+    const overdue = tasks.filter(t => t.status !== 'completed' && t.due_date && isOverdue(t.due_date)).length
     return { total, pending, inProgress, completed, overdue }
-  }, [tasks, todayStr])
+  }, [tasks])
 
-  const toggleTaskStatus = (taskId: string) => {
-    setTasks(prev => prev.map(t => {
-      if (t.id === taskId) {
-        const nextStatus: TaskStatus = t.status === 'completed' ? 'pending' : 'completed'
-        return {
-          ...t,
-          status: nextStatus,
-          completed_at: nextStatus === 'completed' ? new Date().toISOString() : undefined,
-        }
+  async function toggleTaskStatus(taskId: string) {
+    const task = tasks.find(t => t.id === taskId)
+    if (!task) return
+
+    const nextStatus: TaskStatus = task.status === 'completed' ? 'pending' : 'completed'
+    const nextCompletedAt = nextStatus === 'completed' ? new Date().toISOString() : undefined
+
+    setError(null)
+    setTasks(prev => prev.map(t => (t.id === taskId ? { ...t, status: nextStatus, completed_at: nextCompletedAt } : t)))
+
+    try {
+      const updated = await tasksService.updateTask(taskId, {
+        status: nextStatus,
+        completed_at: nextCompletedAt,
+      })
+      if (updated) {
+        setTasks(prev => prev.map(t => (t.id === taskId ? updated : t)))
       }
-      return t
-    }))
+      if (user?.agency?.id && nextStatus === 'completed') {
+        await activityService.logActivity({
+          agency_id: user.agency.id,
+          entity_type: 'task',
+          entity_id: taskId,
+          action: 'completed',
+          description: `Completed task "${task.title}"`,
+        })
+      }
+    } catch (err) {
+      setTasks(prev => prev.map(t => (t.id === taskId ? task : t)))
+      setError(err instanceof Error ? err.message : 'Unable to update task status.')
+    }
   }
 
-  const handleCreateTask = (e: React.FormEvent) => {
+  async function handleDeleteTask(taskId: string) {
+    setError(null)
+    try {
+      await tasksService.deleteTask(taskId)
+      setTasks(prev => prev.filter(t => t.id !== taskId))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete task.')
+    }
+  }
+
+  async function handleCreateTask(e: React.FormEvent) {
     e.preventDefault()
     if (!title.trim()) return
 
-    const assignedProfile = DEMO_MEMBERS.find(m => m.user_id === assignedTo)?.profile
-    const relatedLead = DEMO_LEADS.find(l => l.id === leadId)
-    const relatedProperty = DEMO_PROPERTIES.find(p => p.id === propertyId)
+    setIsSubmitting(true)
+    setError(null)
 
-    const newTask: Task = {
-      id: `task-${Date.now()}`,
-      agency_id: 'agency-1',
-      title: title.trim(),
-      description: description.trim() || undefined,
-      assigned_to: assignedTo,
-      assigned_agent: assignedProfile,
-      assigned_to_profile: assignedProfile,
-      priority,
-      status: 'pending',
-      due_date: dueDate || undefined,
-      lead_id: leadId || undefined,
-      lead: relatedLead,
-      property_id: propertyId || undefined,
-      property: relatedProperty,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+    try {
+      const created = await tasksService.createTask({
+        agency_id: user?.agency?.id,
+        title: title.trim(),
+        description: description.trim() || undefined,
+        assigned_to: assignedTo || user?.id || undefined,
+        priority,
+        status: 'pending',
+        due_date: dueDate || undefined,
+        lead_id: leadId || undefined,
+        property_id: propertyId || undefined,
+      })
+
+      setTasks(prev => [created, ...prev])
+      if (user?.agency?.id && created.id) {
+        await activityService.logActivity({
+          agency_id: user.agency.id,
+          entity_type: 'task',
+          entity_id: created.id,
+          action: 'created',
+          description: `Created operational task "${created.title}"`,
+        })
+      }
+
+      setShowCreateModal(false)
+      setTitle('')
+      setDescription('')
+      setDueDate('')
+      setLeadId('')
+      setPropertyId('')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create task.')
+    } finally {
+      setIsSubmitting(false)
     }
-
-    setTasks(prev => [newTask, ...prev])
-    setShowCreateModal(false)
-    setTitle('')
-    setDescription('')
-    setDueDate('')
-    setLeadId('')
-    setPropertyId('')
   }
 
   return (
     <div className="fade-in space-y-6">
       {/* Header */}
-      <div className="page-header">
-        <div className="page-header-left">
-          <h1 className="text-heading-2" style={{ color: 'var(--color-ink)' }}>Tasks & Follow-ups</h1>
-          <p className="text-sm" style={{ color: 'var(--color-ink-muted)' }}>
-            Track team operational workflows, customer follow-ups, and property deliverables
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b" style={{ borderColor: 'var(--color-border)' }}>
+        <div>
+          <div className="flex items-center gap-2">
+            <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--color-ink)' }}>Tasks & Operations</h1>
+            <span className="text-xs px-2.5 py-0.5 rounded-full font-bold border" style={{ backgroundColor: 'var(--color-surface-elevated)', borderColor: 'var(--color-border)', color: '#10B981' }}>
+              {tasks.length} Operational Items
+            </span>
+          </div>
+          <p className="text-xs mt-0.5" style={{ color: 'var(--color-ink-muted)' }}>
+            Coordinate agent follow-ups, legal diligence, document dispatch, and property marketing.
           </p>
         </div>
+
         <button
           onClick={() => setShowCreateModal(true)}
-          className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold text-white transition-opacity hover:opacity-90 shadow-sm"
-          style={{ background: 'var(--color-emerald)' }}
+          className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold shadow-lg"
         >
-          <Plus size={16} /> New Task
+          <Plus size={16} /> New Operational Task
         </button>
       </div>
 
-      {/* KPI Summary Cards */}
+      {error && (
+        <div className="p-3.5 rounded-xl border text-xs flex items-center gap-2 text-red-400 border-red-500/30 bg-red-500/10">
+          <AlertCircle size={15} className="flex-shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* KPI Counters */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div
           onClick={() => setActiveTab('all')}
-          className={`card cursor-pointer transition-all ${activeTab === 'all' ? 'ring-2' : ''}`}
-          style={{ borderColor: activeTab === 'all' ? 'var(--color-emerald)' : 'var(--color-border)' }}
+          className={`card card-hover p-4 cursor-pointer transition-all ${activeTab === 'all' ? 'border-[#168568]' : ''}`}
+          style={{ borderColor: activeTab === 'all' ? '#168568' : 'var(--color-border)' }}
         >
-          <div className="flex items-center justify-between text-xs font-medium" style={{ color: 'var(--color-ink-muted)' }}>
-            <span>Total Tasks</span>
-            <CheckSquare size={16} />
+          <div className="flex items-center justify-between text-xs mb-1" style={{ color: 'var(--color-ink-muted)' }}>
+            <span className="font-bold uppercase tracking-wider text-[10px]">Total Workflows</span>
+            <CheckSquare size={15} />
           </div>
-          <div className="text-2xl font-bold mt-2" style={{ color: 'var(--color-ink)' }}>{stats.total}</div>
+          <div className="text-2xl font-bold" style={{ color: 'var(--color-ink)' }}>{stats.total}</div>
         </div>
 
         <div
           onClick={() => setActiveTab('pending')}
-          className={`card cursor-pointer transition-all ${activeTab === 'pending' ? 'ring-2' : ''}`}
-          style={{ borderColor: activeTab === 'pending' ? 'var(--color-emerald)' : 'var(--color-border)' }}
+          className={`card card-hover p-4 cursor-pointer transition-all ${activeTab === 'pending' ? 'border-amber-500' : ''}`}
+          style={{ borderColor: activeTab === 'pending' ? '#F59E0B' : 'var(--color-border)' }}
         >
-          <div className="flex items-center justify-between text-xs font-medium" style={{ color: 'var(--color-ink-muted)' }}>
-            <span>Pending</span>
-            <Clock size={16} style={{ color: '#D97706' }} />
+          <div className="flex items-center justify-between text-xs text-amber-500 mb-1">
+            <span className="font-bold uppercase tracking-wider text-[10px]">Pending</span>
+            <Clock size={15} />
           </div>
-          <div className="text-2xl font-bold mt-2" style={{ color: '#D97706' }}>{stats.pending}</div>
+          <div className="text-2xl font-bold" style={{ color: 'var(--color-ink)' }}>{stats.pending}</div>
         </div>
 
         <div
           onClick={() => setActiveTab('overdue')}
-          className={`card cursor-pointer transition-all ${activeTab === 'overdue' ? 'ring-2' : ''}`}
-          style={{ borderColor: activeTab === 'overdue' ? '#DC2626' : 'var(--color-border)' }}
+          className={`card card-hover p-4 cursor-pointer transition-all ${activeTab === 'overdue' ? 'border-red-500' : ''}`}
+          style={{ borderColor: activeTab === 'overdue' ? '#EF4444' : 'var(--color-border)' }}
         >
-          <div className="flex items-center justify-between text-xs font-medium" style={{ color: '#DC2626' }}>
-            <span>Overdue</span>
-            <AlertTriangle size={16} style={{ color: '#DC2626' }} />
+          <div className="flex items-center justify-between text-xs text-red-500 mb-1">
+            <span className="font-bold uppercase tracking-wider text-[10px]">Overdue Action</span>
+            <AlertTriangle size={15} />
           </div>
-          <div className="text-2xl font-bold mt-2" style={{ color: '#DC2626' }}>{stats.overdue}</div>
+          <div className="text-2xl font-bold text-red-500">{stats.overdue}</div>
         </div>
 
         <div
           onClick={() => setActiveTab('completed')}
-          className={`card cursor-pointer transition-all ${activeTab === 'completed' ? 'ring-2' : ''}`}
-          style={{ borderColor: activeTab === 'completed' ? 'var(--color-emerald)' : 'var(--color-border)' }}
+          className={`card card-hover p-4 cursor-pointer transition-all ${activeTab === 'completed' ? 'border-emerald-500' : ''}`}
+          style={{ borderColor: activeTab === 'completed' ? '#10B981' : 'var(--color-border)' }}
         >
-          <div className="flex items-center justify-between text-xs font-medium" style={{ color: 'var(--color-ink-muted)' }}>
-            <span>Completed</span>
-            <CheckCircle2 size={16} style={{ color: 'var(--color-emerald)' }} />
+          <div className="flex items-center justify-between text-xs text-emerald-500 mb-1">
+            <span className="font-bold uppercase tracking-wider text-[10px]">Completed</span>
+            <CheckCircle2 size={15} />
           </div>
-          <div className="text-2xl font-bold mt-2" style={{ color: 'var(--color-emerald)' }}>{stats.completed}</div>
+          <div className="text-2xl font-bold text-emerald-500">{stats.completed}</div>
         </div>
       </div>
 
       {/* Tabs & Filters */}
-      <div className="card space-y-4">
-        {/* Tab row */}
-        <div className="flex border-b overflow-x-auto" style={{ borderColor: 'var(--color-border)' }}>
+      <div className="card p-4 space-y-4">
+        <div className="flex border-b overflow-x-auto gap-2" style={{ borderColor: 'var(--color-border)' }}>
           {STATUS_TABS.map(tab => (
             <button
               key={tab.key}
               onClick={() => setActiveTab(tab.key)}
-              className={`px-4 py-2 text-sm font-medium border-b-2 whitespace-nowrap transition-colors ${
+              className={`px-3 py-2 text-xs font-semibold border-b-2 whitespace-nowrap transition-colors ${
                 activeTab === tab.key
-                  ? 'border-emerald-600 text-emerald-800 font-semibold'
-                  : 'border-transparent text-gray-500 hover:text-gray-800'
+                  ? 'border-[#168568] text-emerald-500'
+                  : 'border-transparent hover:text-emerald-500'
               }`}
-              style={{
-                borderColor: activeTab === tab.key ? 'var(--color-emerald)' : 'transparent',
-                color: activeTab === tab.key ? 'var(--color-emerald)' : 'var(--color-ink-muted)',
-              }}
+              style={{ color: activeTab === tab.key ? '#10B981' : 'var(--color-ink-muted)' }}
             >
               {tab.label}
             </button>
           ))}
         </div>
 
-        {/* Filter controls */}
-        <div className="flex flex-wrap gap-3">
-          <div className="relative flex-1" style={{ minWidth: 220 }}>
-            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--color-ink-muted)' }} />
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
             <input
               type="text"
-              placeholder="Search by title, description, or assignee..."
+              placeholder="Search tasks by title, assignee, or deliverables…"
               value={search}
               onChange={e => setSearch(e.target.value)}
-              style={{
-                width: '100%',
-                paddingLeft: '2.25rem',
-                paddingRight: '0.75rem',
-                paddingTop: '0.5rem',
-                paddingBottom: '0.5rem',
-                fontSize: '0.8125rem',
-                border: '1px solid var(--color-border)',
-                borderRadius: 8,
-                background: 'var(--color-surface)',
-                color: 'var(--color-ink)',
-                outline: 'none',
-              }}
+              className="luxury-input text-xs"
+              style={{ paddingLeft: '2.25rem' }}
             />
           </div>
 
           <select
             value={priorityFilter}
             onChange={e => setPriorityFilter(e.target.value)}
-            style={{
-              padding: '0.5rem 0.75rem',
-              fontSize: '0.8125rem',
-              border: '1px solid var(--color-border)',
-              borderRadius: 8,
-              background: 'var(--color-surface)',
-              color: 'var(--color-ink)',
-              outline: 'none',
-            }}
+            className="luxury-select text-xs"
           >
             <option value="">All Priorities</option>
-            <option value="low">Low Priority</option>
-            <option value="medium">Medium Priority</option>
-            <option value="high">High Priority</option>
             <option value="urgent">Urgent</option>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
           </select>
 
           <select
             value={assigneeFilter}
             onChange={e => setAssigneeFilter(e.target.value)}
-            style={{
-              padding: '0.5rem 0.75rem',
-              fontSize: '0.8125rem',
-              border: '1px solid var(--color-border)',
-              borderRadius: 8,
-              background: 'var(--color-surface)',
-              color: 'var(--color-ink)',
-              outline: 'none',
-            }}
+            className="luxury-select text-xs"
           >
-            <option value="">All Assignees</option>
-            {DEMO_MEMBERS.map(m => (
+            <option value="">All Agents</option>
+            {members.map(m => (
               <option key={m.user_id} value={m.user_id}>
-                {m.profile?.full_name ?? 'Member'} ({m.role})
+                {m.profile?.full_name}
               </option>
             ))}
           </select>
         </div>
       </div>
 
-      {/* Tasks List */}
-      {filteredTasks.length === 0 ? (
-        <div className="card text-center py-12">
-          <div className="w-12 h-12 rounded-full mx-auto flex items-center justify-center mb-3" style={{ background: 'var(--color-ivory)' }}>
-            <CheckSquare size={22} style={{ color: 'var(--color-ink-muted)' }} />
+      {/* Task List */}
+      <div className="space-y-3">
+        {isLoading ? (
+          <div className="card py-16 flex items-center justify-center gap-2 text-xs" style={{ color: 'var(--color-ink-muted)' }}>
+            <Loader2 size={16} className="animate-spin text-emerald-500" /> Loading agency tasks…
           </div>
-          <h3 className="font-semibold text-base mb-1" style={{ color: 'var(--color-ink)' }}>No tasks found</h3>
-          <p className="text-sm" style={{ color: 'var(--color-ink-muted)' }}>
-            {search || priorityFilter || assigneeFilter ? 'Try clearing filters to see more tasks.' : 'Create your first task to get started.'}
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {filteredTasks.map(task => {
-            const isOverdue = task.status !== 'completed' && task.due_date && task.due_date < todayStr
+        ) : filteredTasks.length === 0 ? (
+          <div className="empty-state card">
+            <div className="empty-state-icon">
+              <CheckSquare size={26} />
+            </div>
+            <div className="font-bold text-base" style={{ color: 'var(--color-ink)' }}>
+              {tasks.length === 0 ? 'No tasks scheduled yet' : 'No operational tasks match filters'}
+            </div>
+            <p className="text-xs max-w-sm" style={{ color: 'var(--color-ink-muted)' }}>
+              {tasks.length === 0
+                ? 'Create follow-up reminders, legal verification checklists, or client call tasks.'
+                : 'Try adjusting your search or filter tabs.'}
+            </p>
+            {tasks.length === 0 && (
+              <button onClick={() => setShowCreateModal(true)} className="btn-primary text-xs px-4 py-2 font-semibold inline-flex items-center gap-1.5">
+                <Plus size={14} /> Create First Task
+              </button>
+            )}
+          </div>
+        ) : (
+          filteredTasks.map(task => {
+            const isTaskOverdue = task.status !== 'completed' && task.due_date && isOverdue(task.due_date)
             const isCompleted = task.status === 'completed'
+            const assignee = task.assigned_to_profile || task.assigned_agent
+            const canDelete = isAdmin || task.created_by === user?.id
 
             return (
               <div
                 key={task.id}
-                className="card card-hover flex items-start gap-3 p-4 transition-all"
+                className="card card-hover p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-all"
                 style={{
-                  borderLeft: isOverdue ? '4px solid #DC2626' : isCompleted ? '4px solid var(--color-emerald)' : '4px solid var(--color-border)',
-                  background: isCompleted ? 'rgba(23, 107, 82, 0.02)' : 'var(--color-surface)'
+                  borderColor: isTaskOverdue ? 'rgba(239, 68, 68, 0.4)' : 'var(--color-border)',
                 }}
               >
-                {/* Complete checkbox button */}
-                <button
-                  type="button"
-                  onClick={() => toggleTaskStatus(task.id)}
-                  className="mt-0.5 rounded flex items-center justify-center transition-colors focus:outline-none"
-                  style={{
-                    width: 20,
-                    height: 20,
-                    border: isCompleted ? 'none' : '2px solid var(--color-ink-muted)',
-                    background: isCompleted ? 'var(--color-emerald)' : 'transparent',
-                    color: 'white',
-                  }}
-                  title={isCompleted ? 'Mark as incomplete' : 'Mark as complete'}
-                >
-                  {isCompleted && <CheckCircle2 size={16} />}
-                </button>
+                <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                  <button
+                    onClick={() => toggleTaskStatus(task.id)}
+                    className={`w-5 h-5 rounded flex items-center justify-center flex-shrink-0 mt-0.5 transition-colors border ${
+                      isCompleted
+                        ? 'bg-[#168568] border-[#168568] text-white'
+                        : 'hover:border-[#168568] text-transparent'
+                    }`}
+                    style={{ borderColor: !isCompleted ? 'var(--color-border)' : undefined }}
+                    title={isCompleted ? 'Mark incomplete' : 'Mark complete'}
+                    aria-label={isCompleted ? 'Mark incomplete' : 'Mark complete'}
+                  >
+                    ✓
+                  </button>
 
-                {/* Content */}
-                <div className="flex-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2 mb-1">
-                    <h3
-                      className={`font-semibold text-sm ${isCompleted ? 'line-through text-gray-400' : ''}`}
-                      style={{ color: isCompleted ? 'var(--color-ink-muted)' : 'var(--color-ink)' }}
-                    >
-                      {task.title}
-                    </h3>
-
-                    {/* Priority badge */}
-                    <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${getPriorityClass(task.priority)}`}>
-                      {PRIORITY_LABELS[task.priority]}
-                    </span>
-
-                    {/* Status badge */}
-                    <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${getTaskStatusClass(task.status)}`}>
-                      {TASK_STATUS_LABELS[task.status]}
-                    </span>
-
-                    {/* Overdue alert */}
-                    {isOverdue && (
-                      <span className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-medium text-red-700 bg-red-100">
-                        <AlertTriangle size={11} /> Overdue
+                  <div className="space-y-1 min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        className="text-xs font-semibold"
+                        style={{
+                          color: isCompleted ? 'var(--color-ink-muted)' : 'var(--color-ink)',
+                          textDecoration: isCompleted ? 'line-through' : 'none',
+                        }}
+                      >
+                        {task.title}
                       </span>
+
+                      <span
+                        className="text-[9px] uppercase font-bold px-1.5 py-0.2 rounded"
+                        style={{
+                          backgroundColor: task.priority === 'urgent' || task.priority === 'high'
+                            ? 'rgba(239, 68, 68, 0.2)'
+                            : 'rgba(245, 158, 11, 0.2)',
+                          color: task.priority === 'urgent' || task.priority === 'high'
+                            ? '#EF4444'
+                            : '#F59E0B',
+                        }}
+                      >
+                        {PRIORITY_LABELS[task.priority]}
+                      </span>
+
+                      {isTaskOverdue && (
+                        <span className="text-[9px] uppercase font-bold px-1.5 py-0.2 rounded bg-red-500/20 text-red-500 border border-red-500/30">
+                          Overdue
+                        </span>
+                      )}
+                    </div>
+
+                    {task.description && (
+                      <p className="text-xs line-clamp-1" style={{ color: 'var(--color-ink-muted)' }}>{task.description}</p>
                     )}
-                  </div>
 
-                  {task.description && (
-                    <p className="text-xs mb-2 leading-relaxed" style={{ color: 'var(--color-ink-secondary)' }}>
-                      {task.description}
-                    </p>
-                  )}
-
-                  {/* Context Links & Metadata */}
-                  <div className="flex flex-wrap items-center gap-4 text-xs mt-2" style={{ color: 'var(--color-ink-muted)' }}>
-                    {/* Assignee */}
-                    {(task.assigned_to_profile || task.assigned_agent) && (
-                      <div className="flex items-center gap-1.5 font-medium" style={{ color: 'var(--color-ink)' }}>
-                        <User size={13} style={{ color: 'var(--color-ink-muted)' }} />
-                        <span>{(task.assigned_to_profile || task.assigned_agent)?.full_name}</span>
-                      </div>
-                    )}
-
-                    {/* Due Date */}
-                    {task.due_date && (
-                      <div className="flex items-center gap-1.5">
-                        <Calendar size={13} />
-                        <span className={isOverdue ? 'font-semibold text-red-600' : ''}>
+                    <div className="flex items-center gap-3 pt-1 text-[11px] flex-wrap" style={{ color: 'var(--color-ink-muted)' }}>
+                      {task.due_date && (
+                        <span className="flex items-center gap-1">
+                          <Clock size={11} className={isTaskOverdue ? 'text-red-500' : ''} />
                           Due {formatDate(task.due_date)}
                         </span>
-                      </div>
-                    )}
+                      )}
 
-                    {/* Related Lead */}
-                    {task.lead && (
-                      <Link
-                        to={`/leads/${task.lead.id}`}
-                        className="flex items-center gap-1 hover:underline"
-                        style={{ color: 'var(--color-emerald)' }}
-                      >
-                        <Briefcase size={12} />
-                        <span>Lead: {task.lead.full_name}</span>
-                      </Link>
-                    )}
+                      {task.lead && (
+                        <Link to={`/leads/${task.lead.id}`} className="hover:text-emerald-500 flex items-center gap-1">
+                          <Briefcase size={11} className="text-amber-500" />
+                          {task.lead.full_name}
+                        </Link>
+                      )}
 
-                    {/* Related Property */}
-                    {task.property && (
-                      <Link
-                        to={`/properties/${task.property.id}`}
-                        className="flex items-center gap-1 hover:underline"
-                        style={{ color: 'var(--color-ink)' }}
-                      >
-                        <Building2 size={12} />
-                        <span>{task.property.title}</span>
-                      </Link>
-                    )}
+                      {task.property && (
+                        <Link to={`/properties/${task.property.id}`} className="hover:text-emerald-500 flex items-center gap-1">
+                          <Building2 size={11} className="text-emerald-500" />
+                          {task.property.title.slice(0, 30)}
+                        </Link>
+                      )}
+                    </div>
                   </div>
+                </div>
+
+                {/* Right Assignee Avatar & Delete */}
+                <div className="flex items-center gap-3 self-end sm:self-center flex-shrink-0">
+                  <div className="flex items-center gap-2">
+                    <div
+                      className="w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs text-white shadow"
+                      style={{ backgroundColor: '#168568' }}
+                      title={`Assigned to ${assignee?.full_name || 'Unassigned'}`}
+                    >
+                      {assignee?.full_name?.charAt(0) || 'A'}
+                    </div>
+                    <span className="text-xs hidden md:block" style={{ color: 'var(--color-ink-secondary)' }}>
+                      {assignee?.full_name || 'Unassigned'}
+                    </span>
+                  </div>
+
+                  {canDelete && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteTask(task.id)}
+                      className="p-1.5 rounded-lg text-red-400 hover:bg-red-500/10 transition-colors"
+                      title="Delete Task"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
                 </div>
               </div>
             )
-          })}
-        </div>
-      )}
+          })
+        )}
+      </div>
 
-      {/* New Task Modal */}
+      {/* Create Task Modal */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.5)' }}>
-          <div className="card w-full max-w-lg shadow-xl animate-scale-in" style={{ maxHeight: '90vh', overflowY: 'auto' }}>
-            <div className="flex items-center justify-between pb-3 border-b mb-4" style={{ borderColor: 'var(--color-border)' }}>
-              <h2 className="font-bold text-base" style={{ color: 'var(--color-ink)' }}>Create New Task</h2>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
+          <div
+            className="w-full max-w-lg rounded-2xl border p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
+            style={{ backgroundColor: 'var(--color-surface)', borderColor: 'var(--color-border)' }}
+          >
+            <div className="flex items-center justify-between pb-2 border-b" style={{ borderColor: 'var(--color-border)' }}>
+              <h3 className="text-base font-bold" style={{ color: 'var(--color-ink)' }}>Create Operational Task</h3>
               <button
                 onClick={() => setShowCreateModal(false)}
-                className="p-1 rounded text-gray-400 hover:text-gray-600"
+                style={{ color: 'var(--color-ink-muted)' }}
+                className="hover:opacity-100"
               >
                 <X size={18} />
               </button>
@@ -428,86 +514,37 @@ export function TasksPage() {
 
             <form onSubmit={handleCreateTask} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--color-ink)' }}>Task Title *</label>
+                <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Title *</label>
                 <input
-                  type="text"
                   required
-                  placeholder="e.g. Follow up on price negotiation"
                   value={title}
                   onChange={e => setTitle(e.target.value)}
-                  style={{
-                    width: '100%',
-                    padding: '0.5rem 0.75rem',
-                    fontSize: '0.8125rem',
-                    border: '1px solid var(--color-border)',
-                    borderRadius: 8,
-                    background: 'var(--color-surface)',
-                    color: 'var(--color-ink)',
-                    outline: 'none',
-                  }}
+                  placeholder="e.g. Verify Encumbrance Certificate for Saibaba Colony flat"
+                  className="luxury-input text-xs"
+                  disabled={isSubmitting}
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--color-ink)' }}>Description</label>
+                <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Description</label>
                 <textarea
-                  rows={3}
-                  placeholder="Additional context, action steps or checklist..."
+                  rows={2}
                   value={description}
                   onChange={e => setDescription(e.target.value)}
-                  style={{
-                    width: '100%',
-                    padding: '0.5rem 0.75rem',
-                    fontSize: '0.8125rem',
-                    border: '1px solid var(--color-border)',
-                    borderRadius: 8,
-                    background: 'var(--color-surface)',
-                    color: 'var(--color-ink)',
-                    outline: 'none',
-                  }}
+                  placeholder="Additional context, action steps, or bank branch coordinates…"
+                  className="luxury-input text-xs"
+                  disabled={isSubmitting}
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--color-ink)' }}>Assignee *</label>
-                  <select
-                    value={assignedTo}
-                    onChange={e => setAssignedTo(e.target.value)}
-                    style={{
-                      width: '100%',
-                      padding: '0.5rem 0.75rem',
-                      fontSize: '0.8125rem',
-                      border: '1px solid var(--color-border)',
-                      borderRadius: 8,
-                      background: 'var(--color-surface)',
-                      color: 'var(--color-ink)',
-                      outline: 'none',
-                    }}
-                  >
-                    {DEMO_MEMBERS.map(m => (
-                      <option key={m.user_id} value={m.user_id}>
-                        {m.profile?.full_name ?? 'Member'} ({m.role})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--color-ink)' }}>Priority</label>
+                  <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Priority</label>
                   <select
                     value={priority}
                     onChange={e => setPriority(e.target.value as TaskPriority)}
-                    style={{
-                      width: '100%',
-                      padding: '0.5rem 0.75rem',
-                      fontSize: '0.8125rem',
-                      border: '1px solid var(--color-border)',
-                      borderRadius: 8,
-                      background: 'var(--color-surface)',
-                      color: 'var(--color-ink)',
-                      outline: 'none',
-                    }}
+                    className="luxury-select text-xs w-full"
+                    disabled={isSubmitting}
                   >
                     <option value="low">Low</option>
                     <option value="medium">Medium</option>
@@ -515,90 +552,87 @@ export function TasksPage() {
                     <option value="urgent">Urgent</option>
                   </select>
                 </div>
+
+                <div>
+                  <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Due Date</label>
+                  <input
+                    type="date"
+                    value={dueDate}
+                    onChange={e => setDueDate(e.target.value)}
+                    className="luxury-input text-xs"
+                    disabled={isSubmitting}
+                  />
+                </div>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--color-ink)' }}>Due Date</label>
-                <input
-                  type="date"
-                  value={dueDate}
-                  onChange={e => setDueDate(e.target.value)}
-                  style={{
-                    width: '100%',
-                    padding: '0.5rem 0.75rem',
-                    fontSize: '0.8125rem',
-                    border: '1px solid var(--color-border)',
-                    borderRadius: 8,
-                    background: 'var(--color-surface)',
-                    color: 'var(--color-ink)',
-                    outline: 'none',
-                  }}
-                />
+                <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Assign Staff</label>
+                <select
+                  value={assignedTo}
+                  onChange={e => setAssignedTo(e.target.value)}
+                  className="luxury-select text-xs w-full"
+                  disabled={isSubmitting}
+                >
+                  <option value="">Assign to me</option>
+                  {members.filter(m => m.is_active).map(m => (
+                    <option key={m.user_id} value={m.user_id}>
+                      {m.profile?.full_name} ({m.role})
+                    </option>
+                  ))}
+                </select>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--color-ink)' }}>Related Lead</label>
-                  <select
-                    value={leadId}
-                    onChange={e => setLeadId(e.target.value)}
-                    style={{
-                      width: '100%',
-                      padding: '0.5rem 0.75rem',
-                      fontSize: '0.8125rem',
-                      border: '1px solid var(--color-border)',
-                      borderRadius: 8,
-                      background: 'var(--color-surface)',
-                      color: 'var(--color-ink)',
-                      outline: 'none',
-                    }}
-                  >
-                    <option value="">None</option>
-                    {DEMO_LEADS.map(l => (
-                      <option key={l.id} value={l.id}>{l.full_name}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--color-ink)' }}>Related Property</label>
-                  <select
-                    value={propertyId}
-                    onChange={e => setPropertyId(e.target.value)}
-                    style={{
-                      width: '100%',
-                      padding: '0.5rem 0.75rem',
-                      fontSize: '0.8125rem',
-                      border: '1px solid var(--color-border)',
-                      borderRadius: 8,
-                      background: 'var(--color-surface)',
-                      color: 'var(--color-ink)',
-                      outline: 'none',
-                    }}
-                  >
-                    <option value="">None</option>
-                    {DEMO_PROPERTIES.map(p => (
-                      <option key={p.id} value={p.id}>{p.title}</option>
-                    ))}
-                  </select>
-                </div>
+              <div className="grid grid-cols-2 gap-3">
+                {leads.length > 0 && (
+                  <div>
+                    <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Linked Lead</label>
+                    <select
+                      value={leadId}
+                      onChange={e => setLeadId(e.target.value)}
+                      className="luxury-select text-xs w-full"
+                      disabled={isSubmitting}
+                    >
+                      <option value="">None</option>
+                      {leads.map(l => (
+                        <option key={l.id} value={l.id}>{l.full_name}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                {properties.length > 0 && (
+                  <div>
+                    <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Linked Property</label>
+                    <select
+                      value={propertyId}
+                      onChange={e => setPropertyId(e.target.value)}
+                      className="luxury-select text-xs w-full"
+                      disabled={isSubmitting}
+                    >
+                      <option value="">None</option>
+                      {properties.map(p => (
+                        <option key={p.id} value={p.id}>{p.ref_id} — {p.title}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
 
-              <div className="flex justify-end gap-2 pt-3 border-t" style={{ borderColor: 'var(--color-border)' }}>
+              <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowCreateModal(false)}
-                  className="px-4 py-2 rounded-lg text-sm border font-medium text-gray-600 hover:bg-gray-50"
-                  style={{ borderColor: 'var(--color-border)' }}
+                  className="btn-secondary text-xs px-3.5 py-2"
+                  disabled={isSubmitting}
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-lg text-sm font-semibold text-white transition-opacity hover:opacity-90"
-                  style={{ background: 'var(--color-emerald)' }}
+                  disabled={isSubmitting}
+                  className="btn-primary text-xs px-5 py-2 font-semibold inline-flex items-center gap-1.5"
                 >
-                  Create Task
+                  {isSubmitting && <Loader2 size={12} className="animate-spin" />}
+                  {isSubmitting ? 'Creating…' : 'Create Task'}
                 </button>
               </div>
             </form>

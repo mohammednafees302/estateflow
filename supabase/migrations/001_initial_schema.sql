@@ -3,24 +3,54 @@
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
--- ── Enums ──
-CREATE TYPE user_role AS ENUM ('admin', 'agent', 'receptionist');
-CREATE TYPE property_status AS ENUM ('available', 'under_offer', 'sold', 'rented', 'archived');
-CREATE TYPE property_category AS ENUM ('apartment', 'villa', 'plot', 'commercial', 'independent_house', 'farmhouse', 'studio');
-CREATE TYPE listing_type AS ENUM ('sale', 'rent', 'lease');
-CREATE TYPE furnishing_status AS ENUM ('furnished', 'semi_furnished', 'unfurnished');
-CREATE TYPE lead_stage AS ENUM ('new', 'contacted', 'qualified', 'site_visit', 'negotiation', 'converted', 'lost');
-CREATE TYPE lead_priority AS ENUM ('low', 'medium', 'high', 'urgent');
-CREATE TYPE lead_source AS ENUM ('website', 'referral', 'portal', 'walk_in', 'social_media', 'cold_call', 'campaign', 'other');
-CREATE TYPE task_status AS ENUM ('pending', 'in_progress', 'completed', 'cancelled');
-CREATE TYPE task_priority AS ENUM ('low', 'medium', 'high', 'urgent');
-CREATE TYPE visit_status AS ENUM ('scheduled', 'completed', 'cancelled', 'rescheduled');
-CREATE TYPE contact_category AS ENUM ('buyer', 'seller', 'tenant', 'investor', 'owner', 'other');
-CREATE TYPE activity_entity_type AS ENUM ('property', 'lead', 'contact', 'task', 'site_visit');
-CREATE TYPE activity_action AS ENUM ('created', 'updated', 'deleted', 'stage_changed', 'assigned', 'note_added', 'completed', 'scheduled');
+-- ── Enums (Safe & Repeatable Creation) ──
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'user_role') THEN
+        CREATE TYPE user_role AS ENUM ('admin', 'agent', 'receptionist');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'property_status') THEN
+        CREATE TYPE property_status AS ENUM ('available', 'under_offer', 'sold', 'rented', 'archived');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'property_category') THEN
+        CREATE TYPE property_category AS ENUM ('apartment', 'villa', 'plot', 'commercial', 'independent_house', 'farmhouse', 'studio');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'listing_type') THEN
+        CREATE TYPE listing_type AS ENUM ('sale', 'rent', 'lease');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'furnishing_status') THEN
+        CREATE TYPE furnishing_status AS ENUM ('furnished', 'semi_furnished', 'unfurnished');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'lead_stage') THEN
+        CREATE TYPE lead_stage AS ENUM ('new', 'contacted', 'qualified', 'site_visit', 'negotiation', 'converted', 'lost');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'lead_priority') THEN
+        CREATE TYPE lead_priority AS ENUM ('low', 'medium', 'high', 'urgent');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'lead_source') THEN
+        CREATE TYPE lead_source AS ENUM ('website', 'referral', 'portal', 'walk_in', 'social_media', 'cold_call', 'campaign', 'other');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'task_status') THEN
+        CREATE TYPE task_status AS ENUM ('pending', 'in_progress', 'completed', 'cancelled');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'task_priority') THEN
+        CREATE TYPE task_priority AS ENUM ('low', 'medium', 'high', 'urgent');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'visit_status') THEN
+        CREATE TYPE visit_status AS ENUM ('scheduled', 'completed', 'cancelled', 'rescheduled');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'contact_category') THEN
+        CREATE TYPE contact_category AS ENUM ('buyer', 'seller', 'tenant', 'investor', 'owner', 'other');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'activity_entity_type') THEN
+        CREATE TYPE activity_entity_type AS ENUM ('property', 'lead', 'contact', 'task', 'site_visit');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'activity_action') THEN
+        CREATE TYPE activity_action AS ENUM ('created', 'updated', 'deleted', 'stage_changed', 'assigned', 'note_added', 'completed', 'scheduled');
+    END IF;
+END $$;
 
 -- ── 1. Agencies Table ──
-CREATE TABLE agencies (
+CREATE TABLE IF NOT EXISTS agencies (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     name VARCHAR(255) NOT NULL,
     slug VARCHAR(100) UNIQUE NOT NULL,
@@ -36,7 +66,7 @@ CREATE TABLE agencies (
 );
 
 -- ── 2. User Profiles (mirrors auth.users) ──
-CREATE TABLE profiles (
+CREATE TABLE IF NOT EXISTS profiles (
     id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
     full_name VARCHAR(255) NOT NULL,
     avatar_url TEXT,
@@ -46,7 +76,7 @@ CREATE TABLE profiles (
 );
 
 -- ── 3. Agency Members (Multi-tenant linkage) ──
-CREATE TABLE agency_members (
+CREATE TABLE IF NOT EXISTS agency_members (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     agency_id UUID NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
     user_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -57,7 +87,7 @@ CREATE TABLE agency_members (
 );
 
 -- ── 4. Properties Table ──
-CREATE TABLE properties (
+CREATE TABLE IF NOT EXISTS properties (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     agency_id UUID NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
     ref_id VARCHAR(50) NOT NULL,
@@ -86,7 +116,7 @@ CREATE TABLE properties (
 );
 
 -- ── 5. Property Images Table ──
-CREATE TABLE property_images (
+CREATE TABLE IF NOT EXISTS property_images (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     property_id UUID NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
     url TEXT NOT NULL,
@@ -96,7 +126,7 @@ CREATE TABLE property_images (
 );
 
 -- ── 6. Contacts Table ──
-CREATE TABLE contacts (
+CREATE TABLE IF NOT EXISTS contacts (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     agency_id UUID NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
     full_name VARCHAR(255) NOT NULL,
@@ -112,7 +142,7 @@ CREATE TABLE contacts (
 );
 
 -- ── 7. Sales Leads Table ──
-CREATE TABLE leads (
+CREATE TABLE IF NOT EXISTS leads (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     agency_id UUID NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
     contact_id UUID REFERENCES contacts(id) ON DELETE SET NULL,
@@ -136,7 +166,7 @@ CREATE TABLE leads (
 );
 
 -- ── 8. Lead Notes Table ──
-CREATE TABLE lead_notes (
+CREATE TABLE IF NOT EXISTS lead_notes (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     lead_id UUID NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
     author_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -145,7 +175,7 @@ CREATE TABLE lead_notes (
 );
 
 -- ── 9. Tasks Table ──
-CREATE TABLE tasks (
+CREATE TABLE IF NOT EXISTS tasks (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     agency_id UUID NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
     title VARCHAR(255) NOT NULL,
@@ -163,7 +193,7 @@ CREATE TABLE tasks (
 );
 
 -- ── 10. Site Visits Table ──
-CREATE TABLE site_visits (
+CREATE TABLE IF NOT EXISTS site_visits (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     agency_id UUID NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
     lead_id UUID REFERENCES leads(id) ON DELETE SET NULL,
@@ -181,7 +211,7 @@ CREATE TABLE site_visits (
 );
 
 -- ── 11. Activity Logs Table ──
-CREATE TABLE activity_logs (
+CREATE TABLE IF NOT EXISTS activity_logs (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     agency_id UUID NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
     actor_id UUID REFERENCES profiles(id) ON DELETE SET NULL,
@@ -194,7 +224,7 @@ CREATE TABLE activity_logs (
 );
 
 -- ── 12. Notifications Table ──
-CREATE TABLE notifications (
+CREATE TABLE IF NOT EXISTS notifications (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
     agency_id UUID NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
@@ -207,12 +237,12 @@ CREATE TABLE notifications (
 );
 
 -- ── Performance Indexes ──
-CREATE INDEX idx_properties_agency_status ON properties(agency_id, status);
-CREATE INDEX idx_properties_city ON properties(city);
-CREATE INDEX idx_leads_agency_stage ON leads(agency_id, stage);
-CREATE INDEX idx_leads_assigned_agent ON leads(assigned_agent_id);
-CREATE INDEX idx_contacts_agency ON contacts(agency_id);
-CREATE INDEX idx_tasks_agency_status ON tasks(agency_id, status);
-CREATE INDEX idx_tasks_due_date ON tasks(due_date);
-CREATE INDEX idx_site_visits_agent_date ON site_visits(agent_id, visit_date);
-CREATE INDEX idx_activity_logs_entity ON activity_logs(entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_properties_agency_status ON properties(agency_id, status);
+CREATE INDEX IF NOT EXISTS idx_properties_city ON properties(city);
+CREATE INDEX IF NOT EXISTS idx_leads_agency_stage ON leads(agency_id, stage);
+CREATE INDEX IF NOT EXISTS idx_leads_assigned_agent ON leads(assigned_agent_id);
+CREATE INDEX IF NOT EXISTS idx_contacts_agency ON contacts(agency_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_agency_status ON tasks(agency_id, status);
+CREATE INDEX IF NOT EXISTS idx_tasks_due_date ON tasks(due_date);
+CREATE INDEX IF NOT EXISTS idx_site_visits_agent_date ON site_visits(agent_id, visit_date);
+CREATE INDEX IF NOT EXISTS idx_activity_logs_entity ON activity_logs(entity_type, entity_id);

@@ -65,10 +65,12 @@ To connect a production Supabase instance:
    VITE_SUPABASE_URL=https://your-project.supabase.co
    VITE_SUPABASE_ANON_KEY=your-anon-key-here
    ```
-3. Apply the SQL migrations in order via the Supabase SQL Editor or Supabase CLI:
-   - `supabase/migrations/001_initial_schema.sql` (Tables, enums, indexes)
-   - `supabase/migrations/002_rls_policies.sql` (Multi-tenant tenant isolation and security policies)
-   - `supabase/migrations/003_seed_demo.sql` (Initial demo data)
+3. Apply all SQL migrations in order via the Supabase SQL Editor or Supabase CLI:
+   - `supabase/migrations/001_initial_schema.sql` (12 tables, enums, indexes)
+   - `supabase/migrations/002_rls_policies.sql` (Multi-tenant Row Level Security policies across all 12 tables)
+   - `supabase/migrations/003_seed_demo.sql` (Initial demo reference dataset)
+   - `supabase/migrations/004_agency_onboarding.sql` (Multi-tenant onboarding, invitations table, and hardened RPCs)
+   - `supabase/migrations/005_auth_trigger_and_tenant_security.sql` (Atomic registration trigger & role tampering protection)
 
 ---
 
@@ -79,6 +81,12 @@ Run type-checking and production build:
 ```bash
 # Typecheck
 npx tsc -b
+
+# Run automated unit & RLS simulation tests
+npm test
+
+# Lint codebase
+npm run lint
 
 # Production bundle build
 npm run build

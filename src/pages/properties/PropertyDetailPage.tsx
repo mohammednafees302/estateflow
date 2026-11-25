@@ -1,125 +1,208 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import {
-  ArrowLeft, Edit2, Trash2, MapPin, BedDouble, Bath, Ruler,
-  Tag, User, Calendar, CheckCircle, ChevronLeft, ChevronRight,
-  Home, Building2
+  ArrowLeft, Edit2, Trash2, MapPin, CheckCircle2, ChevronLeft,
+  ChevronRight, Building2, Loader2, AlertCircle
 } from 'lucide-react'
-import { DEMO_PROPERTIES, DEMO_LEADS, DEMO_ACTIVITY_LOGS } from '@/lib/demo/data'
+import { propertiesService, leadsService, activityService } from '@/services'
+import { useAuth } from '@/contexts/AuthContext'
 import {
-  formatINR, formatDate, formatRelativeTime, getPropertyStatusClass,
-  PROPERTY_STATUS_LABELS, LISTING_TYPE_LABELS, PROPERTY_CATEGORY_LABELS,
-  FURNISHING_STATUS_LABELS
+  formatINR, formatDate, getPropertyStatusClass,
+  PROPERTY_STATUS_LABELS, LISTING_TYPE_LABELS, PROPERTY_CATEGORY_LABELS
 } from '@/lib/utils'
-
-const FURNISHING_STATUS_LABELS_LOCAL: Record<string, string> = {
-  furnished: 'Furnished',
-  semi_furnished: 'Semi-Furnished',
-  unfurnished: 'Unfurnished',
-}
+import type { Property, Lead, ActivityLog } from '@/types/database.types'
 
 export function PropertyDetailPage() {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
+  const { user } = useAuth()
+  const isAdmin = user?.role === 'admin'
+  const canEdit = user?.role === 'admin' || user?.role === 'agent'
+
+  const [property, setProperty] = useState<Property | undefined>(undefined)
+  const [leads, setLeads] = useState<Lead[]>([])
+  const [logs, setLogs] = useState<ActivityLog[]>([])
+  const [isLoading, setIsLoading] = useState(true)
+  const [isDeleting, setIsDeleting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const [imgIndex, setImgIndex] = useState(0)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
 
-  const property = DEMO_PROPERTIES.find(p => p.id === id)
-  const leads = DEMO_LEADS.filter(l => l.property_id === id)
-  const logs = DEMO_ACTIVITY_LOGS.filter(a => a.entity_id === id)
+  useEffect(() => {
+    let active = true
+    async function load() {
+      if (!id) {
+        setIsLoading(false)
+        return
+      }
+      setIsLoading(true)
+      try {
+        const [prop, allLeads, propLogs] = await Promise.all([
+          propertiesService.fetchPropertyById(id),
+          leadsService.fetchLeads(),
+          activityService.fetchActivityByEntity('property', id),
+        ])
+        if (!active) return
+        setProperty(prop)
+        setLeads(allLeads.filter(l => l.property_id === id))
+        setLogs(propLogs)
+      } catch (err) {
+        if (active) setError(err instanceof Error ? err.message : 'Failed to load property details.')
+      } finally {
+        if (active) setIsLoading(false)
+      }
+    }
+    load()
+    return () => { active = false }
+  }, [id])
 
-  if (!property) {
+  if (isLoading) {
     return (
-      <div className="empty-state card">
-        <Building2 size={40} style={{ color: 'var(--color-ink-subtle)' }} />
-        <div className="font-semibold">Property not found</div>
-        <Link to="/properties" className="text-sm" style={{ color: 'var(--color-emerald)' }}>← Back to Properties</Link>
+      <div className="card py-16 flex items-center justify-center gap-2 text-xs" style={{ color: 'var(--color-ink-muted)' }}>
+        <Loader2 size={16} className="animate-spin text-emerald-500" /> Loading property dossier…
       </div>
     )
   }
 
-  const images = property.images ?? []
-  const currentImg = images[imgIndex]?.url ?? 'https://images.unsplash.com/photo-1560184897-ae75f418493e?w=800'
+  if (!property) {
+    return (
+      <div className="empty-state card my-12">
+        <Building2 size={36} className="mb-2" style={{ color: 'var(--color-ink-muted)' }} />
+        <h2 className="text-lg font-bold" style={{ color: 'var(--color-ink)' }}>Property Not Found</h2>
+        <p className="text-xs" style={{ color: 'var(--color-ink-muted)' }}>The property record you requested does not exist or has been archived.</p>
+        <Link to="/properties" className="btn-primary text-xs mt-3">
+          ← Back to Properties Directory
+        </Link>
+      </div>
+    )
+  }
+
+  const images = property.images && property.images.length > 0
+    ? property.images
+    : [{ id: 'default', property_id: property.id, url: 'https://images.unsplash.com/photo-1545324418-cc1a3fa10c00?w=1200', is_primary: true, sort_order: 0, created_at: '' }]
+
+  const currentImg = images[imgIndex]?.url || images[0].url
+
+  async function handleConfirmDelete() {
+    if (!property) return
+    setIsDeleting(true)
+    setError(null)
+    try {
+      await propertiesService.deleteProperty(property.id)
+      setShowDeleteConfirm(false)
+      navigate('/properties')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete property.')
+      setShowDeleteConfirm(false)
+    } finally {
+      setIsDeleting(false)
+    }
+  }
 
   return (
-    <div className="fade-in">
-      <div className="flex items-center gap-2 mb-5">
-        <Link to="/properties" className="flex items-center gap-1 text-sm hover:underline" style={{ color: 'var(--color-ink-muted)' }}>
-          <ArrowLeft size={14} /> Properties
+    <div className="fade-in space-y-6">
+      {/* Breadcrumb Navigation */}
+      <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--color-ink-muted)' }}>
+        <Link to="/properties" className="hover:text-emerald-500 flex items-center gap-1 transition-colors">
+          <ArrowLeft size={13} /> Properties Inventory
         </Link>
-        <span style={{ color: 'var(--color-ink-muted)' }}>/</span>
-        <span className="text-sm font-medium" style={{ color: 'var(--color-ink)' }}>{property.ref_id}</span>
+        <span>/</span>
+        <span className="font-mono" style={{ color: 'var(--color-ink-secondary)' }}>{property.ref_id}</span>
       </div>
 
-      <div className="page-header">
-        <div className="page-header-left">
-          <div className="flex items-center gap-3">
-            <h1 className="text-heading-2" style={{ color: 'var(--color-ink)' }}>{property.title}</h1>
-            <span className={`text-xs px-2.5 py-1 rounded-full font-semibold ${getPropertyStatusClass(property.status)}`}>
+      {error && (
+        <div className="p-3.5 rounded-xl border text-xs flex items-center gap-2 text-red-400 border-red-500/30 bg-red-500/10">
+          <AlertCircle size={15} className="flex-shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* Header Actions */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b" style={{ borderColor: 'var(--color-border)' }}>
+        <div>
+          <div className="flex items-center gap-3 mb-1">
+            <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--color-ink)' }}>{property.title}</h1>
+            <span className={`text-xs font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full ${getPropertyStatusClass(property.status)}`}>
               {PROPERTY_STATUS_LABELS[property.status]}
             </span>
           </div>
-          <p className="text-sm" style={{ color: 'var(--color-ink-muted)' }}>{property.ref_id} · Added {formatDate(property.created_at)}</p>
+          <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--color-ink-muted)' }}>
+            <span className="font-mono font-semibold" style={{ color: 'var(--color-champagne)' }}>{property.ref_id}</span>
+            <span>·</span>
+            <span>Listed {formatDate(property.created_at)}</span>
+            <span>·</span>
+            <span>{PROPERTY_CATEGORY_LABELS[property.category]}</span>
+          </div>
         </div>
-        <div className="flex gap-2">
-          <Link to={`/properties/${id}/edit`}
-            className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium border"
-            style={{ borderColor: 'var(--color-border)', color: 'var(--color-ink)' }}
-          >
-            <Edit2 size={14} /> Edit
-          </Link>
-          <button
-            onClick={() => setShowDeleteConfirm(true)}
-            className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium"
-            style={{ background: 'var(--color-danger-bg)', color: 'var(--color-danger)' }}
-          >
-            <Trash2 size={14} /> Delete
-          </button>
+
+        <div className="flex items-center gap-2">
+          {canEdit && (
+            <Link
+              to={`/properties/${id}/edit`}
+              className="btn-secondary text-xs px-3.5 py-2 font-semibold"
+            >
+              <Edit2 size={14} /> Edit Listing
+            </Link>
+          )}
+          {isAdmin && (
+            <button
+              onClick={() => setShowDeleteConfirm(true)}
+              className="btn-secondary text-xs px-3.5 py-2 font-semibold text-red-500 border-red-500/20 hover:bg-red-500/10"
+              title="Delete property (Admin Only)"
+            >
+              <Trash2 size={14} /> Delete
+            </button>
+          )}
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        {/* Left — Images + Details */}
-        <div className="lg:col-span-2 flex flex-col gap-5">
-          {/* Image Gallery */}
+      {/* Main Grid: Gallery & Details */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Left 2 Cols: Images, Description, Amenities */}
+        <div className="lg:col-span-2 space-y-6">
+          {/* Gallery View */}
           <div className="card p-0 overflow-hidden">
-            <div className="relative" style={{ height: 360 }}>
-              <img src={currentImg} alt={property.title} className="w-full h-full object-cover" />
+            <div className="relative h-80 sm:h-96 w-full" style={{ backgroundColor: 'var(--color-surface-elevated)' }}>
+              <img
+                src={currentImg}
+                alt={property.title}
+                className="w-full h-full object-cover transition-all duration-300"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent pointer-events-none" />
+
               {images.length > 1 && (
                 <>
                   <button
                     onClick={() => setImgIndex(i => (i - 1 + images.length) % images.length)}
-                    className="absolute left-3 top-1/2 -translate-y-1/2 p-2 rounded-full"
-                    style={{ background: 'rgba(23,32,29,0.6)', color: 'white' }}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 p-2 rounded-full bg-black/60 text-white hover:bg-black/90 backdrop-blur-md transition-colors"
+                    aria-label="Previous image"
                   >
-                    <ChevronLeft size={18} />
+                    <ChevronLeft size={20} />
                   </button>
                   <button
                     onClick={() => setImgIndex(i => (i + 1) % images.length)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 p-2 rounded-full"
-                    style={{ background: 'rgba(23,32,29,0.6)', color: 'white' }}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 p-2 rounded-full bg-black/60 text-white hover:bg-black/90 backdrop-blur-md transition-colors"
+                    aria-label="Next image"
                   >
-                    <ChevronRight size={18} />
+                    <ChevronRight size={20} />
                   </button>
-                  <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex gap-1.5">
-                    {images.map((_, i) => (
-                      <button
-                        key={i}
-                        onClick={() => setImgIndex(i)}
-                        className="w-2 h-2 rounded-full transition-colors"
-                        style={{ background: i === imgIndex ? 'white' : 'rgba(255,255,255,0.4)' }}
-                      />
-                    ))}
-                  </div>
                 </>
               )}
+
+              <div className="absolute bottom-3 right-3 px-2.5 py-1 rounded-md text-xs font-mono font-bold bg-black/70 text-white backdrop-blur-md border border-white/10">
+                {imgIndex + 1} / {images.length}
+              </div>
             </div>
+
             {images.length > 1 && (
-              <div className="flex gap-2 p-3" style={{ borderTop: '1px solid var(--color-border)' }}>
-                {images.map((img, i) => (
-                  <button key={i} onClick={() => setImgIndex(i)}
-                    className="rounded overflow-hidden flex-shrink-0"
-                    style={{ width: 64, height: 48, border: i === imgIndex ? '2px solid var(--color-emerald)' : '2px solid transparent' }}
+              <div className="p-3 border-t flex gap-2 overflow-x-auto" style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-surface-elevated)' }}>
+                {images.map((img, idx) => (
+                  <button
+                    key={img.id || idx}
+                    onClick={() => setImgIndex(idx)}
+                    className={`relative w-20 h-14 rounded-lg overflow-hidden flex-shrink-0 border-2 transition-all ${
+                      idx === imgIndex ? 'border-[#168568] scale-105' : 'border-transparent opacity-60 hover:opacity-100'
+                    }`}
                   >
                     <img src={img.url} alt="" className="w-full h-full object-cover" />
                   </button>
@@ -128,41 +211,85 @@ export function PropertyDetailPage() {
             )}
           </div>
 
-          {/* Description */}
-          {property.description && (
-            <div className="card">
-              <h3 className="text-sm font-semibold mb-2" style={{ color: 'var(--color-ink)' }}>Description</h3>
-              <p className="text-sm leading-relaxed" style={{ color: 'var(--color-ink-secondary)' }}>{property.description}</p>
-            </div>
-          )}
+          {/* Detailed Description */}
+          <div className="card space-y-3">
+            <h3 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--color-ink)' }}>About the Property</h3>
+            <p className="text-sm leading-relaxed whitespace-pre-line" style={{ color: 'var(--color-ink-secondary)' }}>
+              {property.description || 'No detailed architectural overview provided for this listing.'}
+            </p>
+          </div>
 
-          {/* Amenities */}
-          {property.amenities.length > 0 && (
-            <div className="card">
-              <h3 className="text-sm font-semibold mb-3" style={{ color: 'var(--color-ink)' }}>Amenities</h3>
-              <div className="flex flex-wrap gap-2">
+          {/* Amenities & Highlights */}
+          {property.amenities && property.amenities.length > 0 && (
+            <div className="card space-y-4">
+              <h3 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--color-ink)' }}>Amenities & Features</h3>
+              <div className="flex flex-wrap gap-2.5">
                 {property.amenities.map(a => (
-                  <span key={a} className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium"
-                    style={{ background: 'var(--color-emerald-light)', color: 'var(--color-emerald)' }}>
-                    <CheckCircle size={11} /> {a}
-                  </span>
+                  <div
+                    key={a}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border"
+                    style={{
+                      backgroundColor: 'rgba(22, 133, 104, 0.12)',
+                      borderColor: 'rgba(22, 133, 104, 0.3)',
+                      color: '#10B981',
+                    }}
+                  >
+                    <CheckCircle2 size={13} className="text-emerald-500" />
+                    <span>{a}</span>
+                  </div>
                 ))}
               </div>
             </div>
           )}
 
-          {/* Associated Leads */}
-          {leads.length > 0 && (
-            <div className="card">
-              <h3 className="text-sm font-semibold mb-3" style={{ color: 'var(--color-ink)' }}>Associated Leads ({leads.length})</h3>
-              <div className="flex flex-col gap-3">
-                {leads.map(lead => (
-                  <div key={lead.id} className="flex items-center justify-between p-3 rounded-lg" style={{ background: 'var(--color-ivory)' }}>
+          {/* Associated Client Opportunities */}
+          <div className="card space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--color-ink)' }}>
+                Associated Leads & Inquiries ({leads.length})
+              </h3>
+              <Link to="/leads/new" className="text-xs text-emerald-500 hover:underline">
+                + Link New Lead
+              </Link>
+            </div>
+
+            {leads.length === 0 ? (
+              <p className="text-xs py-2" style={{ color: 'var(--color-ink-muted)' }}>No active prospective buyers currently assigned to this asset.</p>
+            ) : (
+              <div className="divide-y" style={{ borderColor: 'var(--color-border)' }}>
+                {leads.map(l => (
+                  <div key={l.id} className="py-2.5 flex items-center justify-between gap-4" style={{ borderColor: 'var(--color-border)' }}>
                     <div>
-                      <div className="font-medium text-sm" style={{ color: 'var(--color-ink)' }}>{lead.full_name}</div>
-                      <div className="text-xs mt-0.5" style={{ color: 'var(--color-ink-muted)' }}>{lead.phone}</div>
+                      <Link to={`/leads/${l.id}`} className="text-xs font-semibold hover:text-emerald-500" style={{ color: 'var(--color-ink)' }}>
+                        {l.full_name}
+                      </Link>
+                      <span className="text-[11px] block" style={{ color: 'var(--color-ink-muted)' }}>{l.phone || l.email}</span>
                     </div>
-                    <Link to={`/leads/${lead.id}`} className="text-xs font-medium hover:underline" style={{ color: 'var(--color-emerald)' }}>View Lead</Link>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold" style={{ color: 'var(--color-champagne)' }}>
+                        {l.budget_max ? formatINR(l.budget_max) : '—'}
+                      </span>
+                      <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500">
+                        {l.stage}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Audit Trail */}
+          {logs.length > 0 && (
+            <div className="card space-y-3">
+              <h3 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--color-ink)' }}>
+                Activity History
+              </h3>
+              <div className="divide-y text-xs" style={{ borderColor: 'var(--color-border)' }}>
+                {logs.map(log => (
+                  <div key={log.id} className="py-2.5 flex items-center justify-between gap-3" style={{ borderColor: 'var(--color-border)' }}>
+                    <span style={{ color: 'var(--color-ink-secondary)' }}>{log.description}</span>
+                    <span className="text-[11px] flex-shrink-0" style={{ color: 'var(--color-ink-muted)' }}>{formatDate(log.created_at)}</span>
                   </div>
                 ))}
               </div>
@@ -170,91 +297,128 @@ export function PropertyDetailPage() {
           )}
         </div>
 
-        {/* Right — Property Info */}
-        <div className="flex flex-col gap-4">
-          {/* Price */}
-          <div className="card">
-            <div className="text-2xl font-bold" style={{ color: 'var(--color-ink)' }}>{formatINR(property.price)}</div>
-            {property.listing_type === 'rent' && <div className="text-xs mt-0.5" style={{ color: 'var(--color-ink-muted)' }}>per month</div>}
+        {/* Right Col: Price, Key Specs, Location, Agent */}
+        <div className="space-y-6">
+          <div className="card p-5 border">
+            <span className="text-[11px] font-bold uppercase tracking-wider block mb-1" style={{ color: 'var(--color-ink-muted)' }}>
+              {property.listing_type === 'rent' ? 'Monthly Rental' : 'Asking Price'}
+            </span>
+            <div className="text-3xl font-bold tracking-tight mb-2" style={{ color: 'var(--color-ink)' }}>
+              {formatINR(property.price)}
+            </div>
             {property.negotiable && (
-              <div className="text-xs mt-1 font-medium" style={{ color: 'var(--color-champagne)' }}>Negotiable</div>
+              <span className="inline-block text-[11px] font-semibold text-[#C6A875] bg-[#C6A875]/15 border border-[#C6A875]/30 px-2.5 py-0.5 rounded-full">
+                Price Negotiable with Owner
+              </span>
             )}
           </div>
 
-          {/* Key Details */}
-          <div className="card">
-            <h3 className="text-sm font-semibold mb-4" style={{ color: 'var(--color-ink)' }}>Property Details</h3>
-            <div className="flex flex-col gap-3">
-              {[
-                { label: 'Category', value: PROPERTY_CATEGORY_LABELS[property.category] },
-                { label: 'Listing Type', value: LISTING_TYPE_LABELS[property.listing_type] },
-                { label: 'Bedrooms', value: property.bedrooms != null ? `${property.bedrooms} BHK` : null },
-                { label: 'Bathrooms', value: property.bathrooms != null ? `${property.bathrooms}` : null },
-                { label: 'Built-up Area', value: property.built_up_area ? `${property.built_up_area.toLocaleString()} sq.ft` : null },
-                { label: 'Land Area', value: property.land_area ? `${property.land_area.toLocaleString()} sq.ft` : null },
-                { label: 'Furnishing', value: property.furnishing_status ? FURNISHING_STATUS_LABELS_LOCAL[property.furnishing_status] : null },
-              ].filter(d => d.value).map(d => (
-                <div key={d.label} className="flex justify-between items-center">
-                  <span className="text-xs" style={{ color: 'var(--color-ink-muted)' }}>{d.label}</span>
-                  <span className="text-sm font-medium" style={{ color: 'var(--color-ink)' }}>{d.value}</span>
+          <div className="card p-5 space-y-4">
+            <h3 className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--color-ink-muted)' }}>Specifications</h3>
+            <div className="divide-y text-xs" style={{ borderColor: 'var(--color-border)' }}>
+              <div className="py-2 flex justify-between" style={{ borderColor: 'var(--color-border)' }}>
+                <span style={{ color: 'var(--color-ink-muted)' }}>Listing Type</span>
+                <span className="font-semibold" style={{ color: 'var(--color-ink)' }}>{LISTING_TYPE_LABELS[property.listing_type]}</span>
+              </div>
+              <div className="py-2 flex justify-between" style={{ borderColor: 'var(--color-border)' }}>
+                <span style={{ color: 'var(--color-ink-muted)' }}>Category</span>
+                <span className="font-semibold" style={{ color: 'var(--color-ink)' }}>{PROPERTY_CATEGORY_LABELS[property.category]}</span>
+              </div>
+              {property.bedrooms !== undefined && property.bedrooms !== null && (
+                <div className="py-2 flex justify-between" style={{ borderColor: 'var(--color-border)' }}>
+                  <span style={{ color: 'var(--color-ink-muted)' }}>Bedrooms</span>
+                  <span className="font-semibold" style={{ color: 'var(--color-ink)' }}>{property.bedrooms} BHK</span>
                 </div>
-              ))}
+              )}
+              {property.bathrooms !== undefined && property.bathrooms !== null && (
+                <div className="py-2 flex justify-between" style={{ borderColor: 'var(--color-border)' }}>
+                  <span style={{ color: 'var(--color-ink-muted)' }}>Bathrooms</span>
+                  <span className="font-semibold" style={{ color: 'var(--color-ink)' }}>{property.bathrooms}</span>
+                </div>
+              )}
+              {property.built_up_area && (
+                <div className="py-2 flex justify-between" style={{ borderColor: 'var(--color-border)' }}>
+                  <span style={{ color: 'var(--color-ink-muted)' }}>Built-Up Area</span>
+                  <span className="font-semibold" style={{ color: 'var(--color-ink)' }}>{property.built_up_area} sq.ft</span>
+                </div>
+              )}
+              {property.land_area && (
+                <div className="py-2 flex justify-between" style={{ borderColor: 'var(--color-border)' }}>
+                  <span style={{ color: 'var(--color-ink-muted)' }}>Plot / Land Area</span>
+                  <span className="font-semibold" style={{ color: 'var(--color-ink)' }}>{property.land_area} sq.ft</span>
+                </div>
+              )}
+              {property.furnishing_status && (
+                <div className="py-2 flex justify-between" style={{ borderColor: 'var(--color-border)' }}>
+                  <span style={{ color: 'var(--color-ink-muted)' }}>Furnishing</span>
+                  <span className="font-semibold capitalize" style={{ color: 'var(--color-ink)' }}>
+                    {property.furnishing_status.replace('_', ' ')}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 
-          {/* Location */}
-          <div className="card">
-            <h3 className="text-sm font-semibold mb-3" style={{ color: 'var(--color-ink)' }}>Location</h3>
-            <div className="flex items-start gap-2">
-              <MapPin size={14} className="mt-0.5 flex-shrink-0" style={{ color: 'var(--color-emerald)' }} />
-              <div className="text-sm" style={{ color: 'var(--color-ink-secondary)' }}>
-                {property.address}<br />
-                {property.city}, {property.state}
-                {property.postal_code && ` — ${property.postal_code}`}
+          <div className="card p-5 space-y-3">
+            <h3 className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--color-ink-muted)' }}>Location</h3>
+            <div className="flex items-start gap-2.5 text-xs" style={{ color: 'var(--color-ink-secondary)' }}>
+              <MapPin size={16} className="text-emerald-500 mt-0.5 flex-shrink-0" />
+              <div>
+                <p className="font-medium" style={{ color: 'var(--color-ink)' }}>{property.address}</p>
+                <p className="mt-0.5" style={{ color: 'var(--color-ink-muted)' }}>{property.city}, {property.state} {property.postal_code}</p>
               </div>
             </div>
           </div>
 
-          {/* Assigned Agent */}
-          <div className="card">
-            <h3 className="text-sm font-semibold mb-3" style={{ color: 'var(--color-ink)' }}>Assigned Agent</h3>
+          <div className="card p-5 space-y-3">
+            <h3 className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--color-ink-muted)' }}>Listing Agent</h3>
             {property.assigned_agent ? (
               <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-full flex items-center justify-center text-white text-sm font-semibold" style={{ background: 'var(--color-emerald)' }}>
+                <div
+                  className="w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm text-white flex-shrink-0 shadow"
+                  style={{ backgroundColor: '#168568' }}
+                >
                   {property.assigned_agent.full_name.charAt(0)}
                 </div>
-                <div>
-                  <div className="font-medium text-sm" style={{ color: 'var(--color-ink)' }}>{property.assigned_agent.full_name}</div>
-                  {property.assigned_agent.phone && (
-                    <div className="text-xs" style={{ color: 'var(--color-ink-muted)' }}>{property.assigned_agent.phone}</div>
-                  )}
+                <div className="min-w-0">
+                  <h4 className="text-xs font-bold truncate" style={{ color: 'var(--color-ink)' }}>{property.assigned_agent.full_name}</h4>
+                  <span className="text-[11px] block" style={{ color: 'var(--color-ink-muted)' }}>{property.assigned_agent.phone || 'Phone on file'}</span>
                 </div>
               </div>
             ) : (
-              <div className="text-sm" style={{ color: 'var(--color-ink-muted)' }}>Not assigned</div>
+              <p className="text-xs" style={{ color: 'var(--color-ink-muted)' }}>No designated agent assigned to this property.</p>
             )}
           </div>
         </div>
       </div>
 
-      {/* Delete Confirm Dialog */}
+      {/* Delete Confirmation Dialog */}
       {showDeleteConfirm && (
-        <div className="fixed inset-0 flex items-center justify-center z-50" style={{ background: 'rgba(0,0,0,0.5)' }}>
-          <div className="card max-w-sm w-full mx-4">
-            <h3 className="font-semibold mb-2" style={{ color: 'var(--color-ink)' }}>Delete Property</h3>
-            <p className="text-sm mb-5" style={{ color: 'var(--color-ink-muted)' }}>
-              Are you sure you want to delete <strong>{property.title}</strong>? This action cannot be undone.
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
+          <div
+            className="w-full max-w-sm rounded-2xl border p-6 space-y-4 shadow-2xl"
+            style={{ backgroundColor: 'var(--color-surface)', borderColor: 'var(--color-border)' }}
+          >
+            <h3 className="text-base font-bold" style={{ color: 'var(--color-ink)' }}>Confirm Asset Deletion</h3>
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--color-ink-secondary)' }}>
+              Are you sure you want to permanently delete listing <strong>{property.ref_id} ({property.title})</strong>? This action will remove all linked gallery images and history.
             </p>
-            <div className="flex gap-3 justify-end">
-              <button onClick={() => setShowDeleteConfirm(false)}
-                className="px-4 py-2 rounded-lg text-sm border"
-                style={{ borderColor: 'var(--color-border)' }}
-              >Cancel</button>
+            <div className="flex justify-end gap-2 pt-2">
               <button
-                onClick={() => { setShowDeleteConfirm(false); navigate('/properties') }}
-                className="px-4 py-2 rounded-lg text-sm font-semibold text-white"
-                style={{ background: 'var(--color-danger)' }}
-              >Delete Property</button>
+                onClick={() => setShowDeleteConfirm(false)}
+                className="btn-secondary text-xs px-3 py-1.5"
+                disabled={isDeleting}
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleConfirmDelete}
+                disabled={isDeleting}
+                className="btn-primary text-xs px-3 py-1.5 bg-red-600 hover:bg-red-700 inline-flex items-center gap-1"
+              >
+                {isDeleting && <Loader2 size={12} className="animate-spin" />}
+                Delete Property
+              </button>
             </div>
           </div>
         </div>
