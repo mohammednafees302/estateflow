@@ -1,6 +1,8 @@
 import React, { useState, useMemo } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
+import { PhoneNumberInput } from '@/components/ui/PhoneNumberInput'
+import { formatPhoneWithCountryCode, validateTenDigitPhone } from '@/lib/phone'
 import { Eye, EyeOff, Loader2, ArrowRight, Building, CheckCircle2, Shield, Check, X, AlertCircle, UserCheck } from 'lucide-react'
 
 interface PasswordCriteria {
@@ -104,13 +106,16 @@ export function SignupPage() {
       return
     }
 
-    // 5. Validation: Phone number (must be exactly 10 digits if provided)
-    if (phone.trim()) {
-      const digitsOnly = phone.trim().replace(/\D/g, '')
-      if (digitsOnly.length !== 10) {
-        setError('Please enter a valid 10-digit mobile number (e.g. 9876543210).')
-        return
-      }
+    // 5. Validation: Phone number (required 10-digit mobile with country code)
+    const phoneErr = validateTenDigitPhone(phone, true)
+    if (phoneErr) {
+      setError(phoneErr)
+      return
+    }
+    const formattedPhone = formatPhoneWithCountryCode(countryCode, phone)
+    if (!formattedPhone) {
+      setError('Please enter a valid 10-digit mobile number.')
+      return
     }
 
     // 6. Validation: Terms
@@ -125,7 +130,7 @@ export function SignupPage() {
       password,
       fullName: fullName.trim(),
       agencyName: signupMode === 'create' ? agencyName.trim() : undefined,
-      phone: phone.trim() ? `${countryCode}${phone.trim()}` : undefined,
+      phone: formattedPhone,
       acceptTerms: true,
     })
     setIsLoading(false)
@@ -334,45 +339,17 @@ export function SignupPage() {
         {/* Phone Number – full width with country code */}
         <div className="flex flex-col gap-1">
           <label className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--color-ink-muted)' }}>
-            Phone Number
+            Mobile Number *
           </label>
-          <div className="flex gap-2">
-            <select
-              value={countryCode}
-              onChange={e => setCountryCode(e.target.value)}
-              disabled={isLoading}
-              className="luxury-input"
-              style={{ width: '130px', flexShrink: 0 }}
-            >
-              <option value="+91">🇮🇳 +91</option>
-              <option value="+1">🇺🇸 +1</option>
-              <option value="+44">🇬🇧 +44</option>
-              <option value="+971">🇦🇪 +971</option>
-              <option value="+966">🇸🇦 +966</option>
-              <option value="+65">🇸🇬 +65</option>
-              <option value="+60">🇲🇾 +60</option>
-              <option value="+61">🇦🇺 +61</option>
-              <option value="+49">🇩🇪 +49</option>
-              <option value="+33">🇫🇷 +33</option>
-              <option value="+81">🇯🇵 +81</option>
-              <option value="+86">🇨🇳 +86</option>
-              <option value="+92">🇵🇰 +92</option>
-              <option value="+880">🇧🇩 +880</option>
-              <option value="+94">🇱🇰 +94</option>
-              <option value="+977">🇳🇵 +977</option>
-            </select>
-            <input
-              type="tel"
-              autoComplete="tel-national"
-              value={phone}
-              onChange={e => setPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
-              placeholder="98400 12345"
-              className="luxury-input"
-              style={{ flex: 1, minWidth: 0 }}
-              disabled={isLoading}
-              maxLength={10}
-            />
-          </div>
+          <PhoneNumberInput
+            countryCode={countryCode}
+            onCountryCodeChange={setCountryCode}
+            mobileNumber={phone}
+            onMobileNumberChange={setPhone}
+            disabled={isLoading}
+            required
+            selectWidth="130px"
+          />
         </div>
 
         {/* Agency Name (New Agency mode) or Invite Info (Join Staff mode) */}

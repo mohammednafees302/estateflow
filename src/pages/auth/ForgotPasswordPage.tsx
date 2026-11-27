@@ -1,28 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useAuth, type AccountHintResult } from '@/contexts/AuthContext'
+import { PhoneNumberInput } from '@/components/ui/PhoneNumberInput'
+import { formatPhoneWithCountryCode, validateTenDigitPhone } from '@/lib/phone'
 import {
   ArrowLeft, ArrowRight, Loader2, Mail, CheckCircle2, KeyRound,
   Search, ShieldCheck, RefreshCw, Eye, EyeOff, Check, X, AlertCircle
 } from 'lucide-react'
-
-const COUNTRY_CODES = [
-  { code: '+91', label: '🇮🇳 +91' },
-  { code: '+1', label: '🇺🇸 +1' },
-  { code: '+44', label: '🇬🇧 +44' },
-  { code: '+971', label: '🇦🇪 +971' },
-  { code: '+966', label: '🇸🇦 +966' },
-  { code: '+65', label: '🇸🇬 +65' },
-  { code: '+60', label: '🇲🇾 +60' },
-  { code: '+61', label: '🇦🇺 +61' },
-  { code: '+49', label: '🇩🇪 +49' },
-  { code: '+33', label: '🇫🇷 +33' },
-  { code: '+81', label: '🇯🇵 +81' },
-  { code: '+92', label: '🇵🇰 +92' },
-  { code: '+880', label: '🇧🇩 +880' },
-  { code: '+94', label: '🇱🇰 +94' },
-  { code: '+977', label: '🇳🇵 +977' },
-]
 
 export function ForgotPasswordPage() {
   const {
@@ -58,6 +42,7 @@ export function ForgotPasswordPage() {
   const [countryCode, setCountryCode] = useState('+91')
   const [lookupPhone, setLookupPhone] = useState('')
   const [lookupResult, setLookupResult] = useState<AccountHintResult | null>(null)
+  const [lookupCooldown, setLookupCooldown] = useState(0)
 
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -71,6 +56,15 @@ export function ForgotPasswordPage() {
     }, 1000)
     return () => clearInterval(timer)
   }, [cooldown])
+
+  // Separate cooldown timer when Forgot Email lookup triggers rate limiting
+  useEffect(() => {
+    if (lookupCooldown <= 0) return
+    const timer = setInterval(() => {
+      setLookupCooldown(prev => (prev > 1 ? prev - 1 : 0))
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [lookupCooldown])
 
   const criteria = useMemo(() => ({
     minChars: newPassword.length >= 8,
@@ -203,26 +197,45 @@ export function ForgotPasswordPage() {
     setNotice(null)
     setLookupResult(null)
 
-    if (lookupName.trim().length < 2) {
-      setError('Please enter your registered full name.')
+    if (lookupCooldown > 0) {
+      setError(`Too many lookup attempts. Please wait ${lookupCooldown} seconds before trying again.`)
       return
     }
-    const digits = lookupPhone.replace(/\D/g, '')
-    if (digits.length !== 10) {
-      setError('Please enter your registered 10-digit mobile number.')
+
+    const collapsedName = lookupName.replace(/\u2019/g, "'").replace(/\s+/g, ' ').trim()
+    const nameLetters = collapsedName.match(/\p{L}/gu)
+    if (
+      collapsedName.length < 2 ||
+      collapsedName.length > 120 ||
+      !/^[\p{L}\s.'-]+$/u.test(collapsedName) ||
+      !nameLetters ||
+      nameLetters.length < 2
+    ) {
+      setError('Please enter a valid registered full name (letters only).')
+      return
+    }
+
+    const phoneErr = validateTenDigitPhone(lookupPhone, true)
+    if (phoneErr) {
+      setError(phoneErr)
+      return
+    }
+
+    const formattedPhone = formatPhoneWithCountryCode(countryCode, lookupPhone)
+    if (!formattedPhone) {
+      setError('Please enter a valid 10-digit registered mobile number.')
       return
     }
 
     setIsLoading(true)
-    const result = await findAccountEmailHint(lookupName.trim(), `${countryCode}${digits}`)
+    const result = await findAccountEmailHint(collapsedName, formattedPhone)
     setIsLoading(false)
 
     if (result.error) {
-      if (result.error.includes('find_account_email_hint')) {
-        setError('Account lookup RPC is not deployed in Supabase yet. Run migration 006_account_recovery_rpc.sql in Supabase SQL Editor.')
-      } else {
-        setError(result.error)
+      if (result.rateLimited) {
+        setLookupCooldown(Math.min(Math.max(result.retryAfterSeconds || 60, 1), 900))
       }
+      setError(result.error)
       return
     }
 
@@ -570,39 +583,28 @@ export function ForgotPasswordPage() {
             <label className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--color-ink-muted)' }}>
               Registered Mobile Number *
             </label>
-            <div className="flex gap-2">
-              <select
-                value={countryCode}
-                onChange={e => setCountryCode(e.target.value)}
-                disabled={isLoading}
-                className="luxury-input text-xs"
-                style={{ width: '115px', flexShrink: 0 }}
-              >
-                {COUNTRY_CODES.map(c => (
-                  <option key={c.code} value={c.code}>{c.label}</option>
-                ))}
-              </select>
-              <input
-                type="tel"
-                required
-                maxLength={10}
-                value={lookupPhone}
-                onChange={e => setLookupPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
-                placeholder="10-digit number"
-                className="luxury-input text-xs"
-                style={{ flex: 1, minWidth: 0 }}
-                disabled={isLoading}
-              />
-            </div>
+            <PhoneNumberInput
+              countryCode={countryCode}
+              onCountryCodeChange={setCountryCode}
+              mobileNumber={lookupPhone}
+              onMobileNumberChange={setLookupPhone}
+              disabled={isLoading}
+              required
+              compact
+              selectWidth="115px"
+            />
           </div>
 
           <button
             type="submit"
-            disabled={isLoading}
+            disabled={isLoading || lookupCooldown > 0}
             className="btn-primary w-full py-2.5 text-sm font-semibold"
+            style={{ opacity: isLoading || lookupCooldown > 0 ? 0.65 : 1 }}
           >
             {isLoading ? (
               <><Loader2 size={15} className="animate-spin" /> Searching Accounts…</>
+            ) : lookupCooldown > 0 ? (
+              <>Too Many Attempts — Wait {lookupCooldown}s</>
             ) : (
               <><Search size={14} /> Find My Account</>
             )}
@@ -618,19 +620,11 @@ export function ForgotPasswordPage() {
             >
               {lookupResult.found ? (
                 <>
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-emerald-400 flex items-center gap-1.5">
-                      <CheckCircle2 size={15} /> Account Located
-                    </span>
-                    <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${lookupResult.emailConfirmed ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-400'}`}>
-                      {lookupResult.emailConfirmed ? 'Email Verified' : 'Needs Verification'}
-                    </span>
+                  <div className="flex items-center gap-1.5 font-bold text-emerald-400">
+                    <CheckCircle2 size={15} /> Account Hint Located
                   </div>
                   <div style={{ color: 'var(--color-ink)' }}>
                     Registered Email Hint: <strong className="font-mono text-emerald-400">{lookupResult.maskedEmail}</strong>
-                  </div>
-                  <div style={{ color: 'var(--color-ink-muted)' }}>
-                    Workspace: <strong style={{ color: 'var(--color-ink-secondary)' }}>{lookupResult.agencyName}</strong>
                   </div>
                   <button
                     type="button"
@@ -646,7 +640,7 @@ export function ForgotPasswordPage() {
                 </>
               ) : (
                 <div className="text-amber-400">
-                  {lookupResult.message || 'No matching account found. Check your spelling and 10-digit number.'}
+                  {lookupResult.message || 'Unable to verify an account with the details provided. Please check your full name and mobile number.'}
                 </div>
               )}
             </div>

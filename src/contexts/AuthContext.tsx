@@ -1,5 +1,11 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react'
-import type { User, Session } from '@supabase/supabase-js'
+import {
+  FunctionsHttpError,
+  FunctionsRelayError,
+  FunctionsFetchError,
+  type User,
+  type Session,
+} from '@supabase/supabase-js'
 import { supabase, isSupabaseConfigured } from '@/lib/supabase/client'
 import { DEMO_MEMBERS, DEMO_PROFILES, DEMO_AGENCY } from '@/lib/demo/data'
 import type { Agency, AgencyMember, Profile, UserRole } from '@/types/database.types'
@@ -25,9 +31,9 @@ export interface SignUpParams {
 export interface AccountHintResult {
   found: boolean
   maskedEmail?: string
-  agencyName?: string
-  emailConfirmed?: boolean
   message?: string
+  rateLimited?: boolean
+  retryAfterSeconds?: number
   error?: string
 }
 
@@ -545,47 +551,119 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  // Real-time Privacy-Preserving Email Hint Lookup by Full Name + Mobile Number
+  // Real-time Privacy-Preserving Email Hint Lookup via Rate-Limited Edge Function
   async function findAccountEmailHint(fullName: string, phone: string): Promise<AccountHintResult> {
     if (!isConfigured || !supabase) {
       return { found: false, error: 'Account lookup requires a connected Supabase backend.' }
     }
 
+    const collapsedName = fullName.replace(/\u2019/g, "'").replace(/\s+/g, ' ').trim()
+    if (collapsedName.length < 2 || collapsedName.length > 120 || !/^[\p{L}\s.'-]+$/u.test(collapsedName)) {
+      return { found: false, error: 'Please enter a valid registered full name (letters only).' }
+    }
+    const nameLetters = collapsedName.match(/\p{L}/gu)
+    if (!nameLetters || nameLetters.length < 2) {
+      return { found: false, error: 'Please enter a valid registered full name (at least 2 letters).' }
+    }
+
+    const trimmedPhone = phone.trim()
+    const phoneDigits = trimmedPhone.replace(/[^0-9]/g, '')
+    if (
+      !trimmedPhone.startsWith('+') ||
+      !/^\+[0-9][0-9()\s.-]+$/.test(trimmedPhone) ||
+      phoneDigits.length < 10 ||
+      phoneDigits.length > 15 ||
+      phoneDigits.startsWith('0') ||
+      new Set(phoneDigits.slice(-8).split('')).size <= 1
+    ) {
+      return {
+        found: false,
+        error: 'Please enter a valid registered phone number with country code (e.g. +91 9840012345).',
+      }
+    }
+
     try {
-      const { data, error } = await supabase.rpc('find_account_email_hint', {
-        p_full_name: fullName.trim(),
-        p_phone: phone.trim(),
+      const { data, error } = await supabase.functions.invoke('forgot-email-hint', {
+        body: {
+          fullName: collapsedName,
+          phone: `+${phoneDigits}`,
+        },
       })
 
       if (error) {
-        return { found: false, error: error.message }
+        if (error instanceof FunctionsHttpError) {
+          const response = error.context as Response
+          const status = response?.status
+          const retryHeader = Number(response?.headers?.get('Retry-After') || '0')
+          let payload: {
+            message?: string
+            rate_limited?: boolean
+            retry_after_seconds?: number
+          } | null = null
+
+          try {
+            payload = await response.json()
+          } catch {
+            payload = null
+          }
+
+          if (status === 429 || payload?.rate_limited) {
+            const retryAfter = Math.max(
+              1,
+              Number(payload?.retry_after_seconds) || retryHeader || 60
+            )
+            return {
+              found: false,
+              rateLimited: true,
+              retryAfterSeconds: retryAfter,
+              error:
+                payload?.message ||
+                'Too many account lookup attempts. Please wait before trying again.',
+            }
+          }
+
+          return {
+            found: false,
+            error:
+              payload?.message ||
+              'Unable to complete account lookup. Please verify your details and try again.',
+          }
+        }
+
+        if (error instanceof FunctionsRelayError || error instanceof FunctionsFetchError) {
+          return {
+            found: false,
+            error:
+              'Account recovery service is unavailable. Ensure Edge Function "forgot-email-hint" is deployed in Supabase.',
+          }
+        }
+
+        return { found: false, error: 'Unable to complete account lookup right now.' }
       }
 
       const row = data as {
         found?: boolean
         masked_email?: string
-        agency_name?: string
-        email_confirmed?: boolean
         message?: string
       } | null
 
-      if (!row?.found) {
+      if (row?.found === true && typeof row.masked_email === 'string' && row.masked_email.includes('@')) {
         return {
-          found: false,
-          message: row?.message || 'No matching account found for that name and mobile number.',
+          found: true,
+          maskedEmail: row.masked_email,
         }
       }
 
       return {
-        found: true,
-        maskedEmail: row.masked_email,
-        agencyName: row.agency_name,
-        emailConfirmed: row.email_confirmed,
+        found: false,
+        message:
+          row?.message ||
+          'Unable to verify an account with the details provided. Please check your full name and mobile number.',
       }
-    } catch (err: unknown) {
+    } catch {
       return {
         found: false,
-        error: err instanceof Error ? err.message : 'Account lookup failed.',
+        error: 'Unable to complete account lookup right now. Please try again later.',
       }
     }
   }

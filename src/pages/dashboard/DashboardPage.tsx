@@ -53,7 +53,7 @@ function KpiCard({
   const isPositive = (change ?? 0) >= 0
 
   return (
-    <div className="card card-hover flex flex-col justify-between relative overflow-hidden">
+    <div className="card card-hover flex flex-col justify-between relative overflow-hidden select-none cursor-default">
       <div
         className="absolute top-0 left-0 right-0 h-[2px] opacity-80"
         style={{ backgroundColor: accentColor }}
@@ -72,7 +72,7 @@ function KpiCard({
       </div>
 
       <div>
-        <div className="text-2xl font-bold tracking-tight mb-1" style={{ color: 'var(--color-ink)' }}>
+        <div className="text-2xl font-bold tracking-tight mb-1 select-none" style={{ color: 'var(--color-ink)' }}>
           {value}
         </div>
         <div className="flex items-center gap-1.5 text-xs">

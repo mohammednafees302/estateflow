@@ -5,6 +5,10 @@ import {
 } from 'lucide-react'
 import { contactsService, leadsService, visitsService } from '@/services'
 import { useAuth } from '@/contexts/AuthContext'
+import { PhoneNumberInput } from '@/components/ui/PhoneNumberInput'
+import {
+  formatPhoneWithCountryCode, splitPhoneNumber, validateTenDigitPhone
+} from '@/lib/phone'
 import {
   formatDate, getLeadStageClass, LEAD_STAGE_LABELS,
   formatINR, VISIT_STATUS_LABELS
@@ -46,12 +50,14 @@ export function ContactDetailPage() {
 
   // Edit state
   const [editName, setEditName] = useState('')
+  const [editCountryCode, setEditCountryCode] = useState('+91')
   const [editPhone, setEditPhone] = useState('')
   const [editEmail, setEditEmail] = useState('')
   const [editCategory, setEditCategory] = useState<ContactCategory>('buyer')
   const [editCity, setEditCity] = useState('')
   const [editAddress, setEditAddress] = useState('')
   const [editNotes, setEditNotes] = useState('')
+  const [editError, setEditError] = useState<string | null>(null)
 
   const loadContact = useCallback(async () => {
     if (!id) {
@@ -82,25 +88,36 @@ export function ContactDetailPage() {
 
   function openEdit() {
     if (!contact) return
+    const parsedPhone = splitPhoneNumber(contact.phone)
     setEditName(contact.full_name)
-    setEditPhone(contact.phone || '')
+    setEditCountryCode(parsedPhone.countryCode)
+    setEditPhone(parsedPhone.nationalDigits)
     setEditEmail(contact.email || '')
     setEditCategory(contact.category)
     setEditCity(contact.city || '')
     setEditAddress(contact.address || '')
     setEditNotes(contact.notes || '')
+    setEditError(null)
     setShowEditModal(true)
   }
 
   async function handleSaveEdit(e: React.FormEvent) {
     e.preventDefault()
+    setEditError(null)
     if (!id || !editName.trim()) return
+
+    const phoneErr = validateTenDigitPhone(editPhone, false)
+    if (phoneErr) {
+      setEditError(phoneErr)
+      return
+    }
+
     setIsSaving(true)
     setError(null)
     try {
       const updated = await contactsService.updateContact(id, {
         full_name: editName.trim(),
-        phone: editPhone.trim() || undefined,
+        phone: formatPhoneWithCountryCode(editCountryCode, editPhone),
         email: editEmail.trim() || undefined,
         category: editCategory,
         city: editCity.trim() || undefined,
@@ -110,7 +127,7 @@ export function ContactDetailPage() {
       if (updated) setContact(updated)
       setShowEditModal(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save contact updates.')
+      setEditError(err instanceof Error ? err.message : 'Failed to save contact updates.')
     } finally {
       setIsSaving(false)
     }
@@ -374,26 +391,40 @@ export function ContactDetailPage() {
             </div>
 
             <form onSubmit={handleSaveEdit} className="space-y-3.5">
+              {editError && (
+                <div className="p-3 rounded-xl border text-xs flex items-center gap-2 text-red-400 border-red-500/30 bg-red-500/10">
+                  <AlertCircle size={14} className="flex-shrink-0" />
+                  <span>{editError}</span>
+                </div>
+              )}
               <div>
                 <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Full Name *</label>
                 <input required value={editName} onChange={e => setEditName(e.target.value)} className="luxury-input text-xs" />
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Phone</label>
-                  <input value={editPhone} onChange={e => setEditPhone(e.target.value)} className="luxury-input text-xs" />
-                </div>
-                <div>
-                  <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Category</label>
-                  <select value={editCategory} onChange={e => setEditCategory(e.target.value as ContactCategory)} className="luxury-select text-xs w-full">
-                    <option value="buyer">Buyer</option>
-                    <option value="seller">Seller</option>
-                    <option value="investor">Investor</option>
-                    <option value="tenant">Tenant</option>
-                    <option value="owner">Property Owner</option>
-                    <option value="other">Other</option>
-                  </select>
-                </div>
+              <div>
+                <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Mobile Number</label>
+                <PhoneNumberInput
+                  countryCode={editCountryCode}
+                  onCountryCodeChange={setEditCountryCode}
+                  mobileNumber={editPhone}
+                  onMobileNumberChange={val => {
+                    setEditPhone(val)
+                    if (editError) setEditError(null)
+                  }}
+                  disabled={isSaving}
+                  compact
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Category</label>
+                <select value={editCategory} onChange={e => setEditCategory(e.target.value as ContactCategory)} className="luxury-select text-xs w-full">
+                  <option value="buyer">Buyer</option>
+                  <option value="seller">Seller</option>
+                  <option value="investor">Investor</option>
+                  <option value="tenant">Tenant</option>
+                  <option value="owner">Property Owner</option>
+                  <option value="other">Other</option>
+                </select>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>

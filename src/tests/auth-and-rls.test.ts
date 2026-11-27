@@ -403,46 +403,208 @@ class PostgresDatabase {
     return { success: true, agency_id: invitation.agency_id, role: invitation.role }
   }
 
-  // Simulates Migration 006 RPC: find_account_email_hint(p_full_name, p_phone)
-  findAccountEmailHint(fullName: string, phone: string): {
+  recoveryRateLimits = new Map<string, { count: number; windowStartMs: number; blockedUntilMs: number | null }>()
+
+  private normalizeRecoveryName(fullName: string): string | null {
+    const collapsed = fullName.replace(/\u2019/g, "'").replace(/\s+/g, ' ').trim()
+    if (collapsed.length < 2 || collapsed.length > 120) return null
+    if (!/^[\p{L}\s.'-]+$/u.test(collapsed)) return null
+    const letters = collapsed.match(/\p{L}/gu)
+    if (!letters || letters.length < 2) return null
+    return collapsed.toLowerCase()
+  }
+
+  private normalizeRecoveryPhone(phone: string): string | null {
+    const trimmed = phone.trim()
+    if (trimmed.length < 11 || trimmed.length > 25) return null
+    if (!/^\+[0-9][0-9()\s.-]+$/.test(trimmed)) return null
+    const digits = trimmed.replace(/[^0-9]/g, '')
+    if (digits.length < 10 || digits.length > 15 || digits.startsWith('0')) return null
+    if (new Set(digits.slice(-8).split('')).size <= 1) return null
+    return `+${digits}`
+  }
+
+  // Simulates Migration 006 RPC: check_and_increment_recovery_rate_limit (service_role only)
+  checkAndIncrementRecoveryRateLimit(params: {
+    callerRole: 'anon' | 'authenticated' | 'service_role'
+    ipKey: string
+    targetKey?: string | null
+    nowMs?: number
+    ipMaxAttempts?: number
+    targetMaxAttempts?: number
+    windowMs?: number
+    blockMs?: number
+  }): { allowed: boolean; retry_after_seconds: number; error?: string } {
+    if (params.callerRole !== 'service_role') {
+      return { allowed: false, retry_after_seconds: 0, error: 'permission denied for function check_and_increment_recovery_rate_limit' }
+    }
+
+    const nowMs = params.nowMs ?? Date.now()
+    const windowMs = params.windowMs ?? 900_000
+    const blockMs = params.blockMs ?? 900_000
+    const ipMax = params.ipMaxAttempts ?? 8
+    const targetMax = params.targetMaxAttempts ?? 5
+
+    const evalBucket = (key: string, maxAttempts: number): number | null => {
+      const existing = this.recoveryRateLimits.get(key)
+      if (!existing) {
+        this.recoveryRateLimits.set(key, { count: 1, windowStartMs: nowMs, blockedUntilMs: null })
+        return null
+      }
+      if (existing.blockedUntilMs !== null && existing.blockedUntilMs > nowMs) {
+        return Math.max(1, Math.ceil((existing.blockedUntilMs - nowMs) / 1000))
+      }
+      if ((existing.blockedUntilMs !== null && existing.blockedUntilMs <= nowMs) || existing.windowStartMs + windowMs <= nowMs) {
+        this.recoveryRateLimits.set(key, { count: 1, windowStartMs: nowMs, blockedUntilMs: null })
+        return null
+      }
+      const nextCount = existing.count + 1
+      if (nextCount > maxAttempts) {
+        const blockedUntilMs = nowMs + blockMs
+        this.recoveryRateLimits.set(key, { count: nextCount, windowStartMs: existing.windowStartMs, blockedUntilMs })
+        return Math.max(1, Math.ceil((blockedUntilMs - nowMs) / 1000))
+      }
+      this.recoveryRateLimits.set(key, { count: nextCount, windowStartMs: existing.windowStartMs, blockedUntilMs: null })
+      return null
+    }
+
+    const ipBlockedRetry = evalBucket(`ip:${params.ipKey}`, ipMax)
+    if (ipBlockedRetry !== null) {
+      return { allowed: false, retry_after_seconds: ipBlockedRetry }
+    }
+
+    if (params.targetKey) {
+      const targetBlockedRetry = evalBucket(`target:${params.targetKey}`, targetMax)
+      if (targetBlockedRetry !== null) {
+        return { allowed: false, retry_after_seconds: targetBlockedRetry }
+      }
+    }
+
+    return { allowed: true, retry_after_seconds: 0 }
+  }
+
+  // Simulates Migration 006 RPC: find_account_email_hint(p_full_name, p_phone) (service_role only)
+  findAccountEmailHintRpc(
+    fullName: string,
+    phone: string,
+    callerRole: 'anon' | 'authenticated' | 'service_role' = 'service_role'
+  ): {
     found: boolean
     masked_email?: string
-    agency_name?: string
-    email_confirmed?: boolean
+    message?: string
     error?: string
   } {
-    const cleanName = fullName.trim().toLowerCase()
-    const cleanPhoneDigits = phone.replace(/\D/g, '').slice(-10)
-
-    if (cleanName.length < 2) {
-      return { found: false, error: 'Please enter your full registered name (at least 2 characters)' }
+    if (callerRole !== 'service_role') {
+      return { found: false, error: 'permission denied for function find_account_email_hint' }
     }
-    if (cleanPhoneDigits.length < 10) {
-      return { found: false, error: 'Please enter a valid 10-digit registered mobile number' }
+
+    const cleanName = this.normalizeRecoveryName(fullName)
+    const normalizedPhone = this.normalizeRecoveryPhone(phone)
+
+    if (!cleanName || !normalizedPhone) {
+      return {
+        found: false,
+        error: 'Invalid account recovery input: valid full name and international E.164 phone number are required',
+      }
+    }
+
+    const genericMiss = {
+      found: false,
+      message: 'Unable to verify an account with the details provided. Please check your full name and mobile number.',
     }
 
     const profile = this.profiles.find(p => {
-      const pDigits = (p.phone || '').replace(/\D/g, '').slice(-10)
-      return p.full_name.trim().toLowerCase() === cleanName && pDigits === cleanPhoneDigits
+      if (!p.phone) return false
+      return (
+        this.normalizeRecoveryName(p.full_name) === cleanName &&
+        this.normalizeRecoveryPhone(p.phone) === normalizedPhone
+      )
     })
 
-    if (!profile) return { found: false }
+    if (!profile) return genericMiss
     const user = this.users.find(u => u.id === profile.id)
-    if (!user) return { found: false }
+    if (!user || !user.email) return genericMiss
 
     const [local, domain] = user.email.split('@')
     const maskedLocal =
-      local.length <= 4
-        ? `${local.slice(0, 1)}***`
-        : `${local.slice(0, 2)}***${local.slice(-2)}`
-    const member = this.agency_members.find(m => m.user_id === user.id && m.is_active)
-    const agency = member ? this.agencies.find(a => a.id === member.agency_id) : undefined
+      local.length <= 1
+        ? '*'
+        : local.length <= 4
+          ? `${local.slice(0, 1)}***`
+          : `${local.slice(0, 2)}***${local.slice(-2)}`
 
     return {
       found: true,
       masked_email: `${maskedLocal}@${domain}`,
-      agency_name: agency?.name || 'Pending Workspace',
-      email_confirmed: Boolean(user.email_confirmed_at),
+    }
+  }
+
+  // Simulates hardened Edge Function: forgot-email-hint
+  invokeForgotEmailEdgeFunction(params: {
+    fullName: string
+    phone: string
+    clientIp?: string
+    nowMs?: number
+  }): {
+    status: number
+    body: {
+      found: boolean
+      masked_email?: string
+      message?: string
+      rate_limited?: boolean
+      retry_after_seconds?: number
+    }
+  } {
+    const cleanName = this.normalizeRecoveryName(params.fullName)
+    const normalizedPhone = this.normalizeRecoveryPhone(params.phone)
+    const ipKey = params.clientIp || '127.0.0.1'
+
+    const limitCheck = this.checkAndIncrementRecoveryRateLimit({
+      callerRole: 'service_role',
+      ipKey,
+      targetKey: cleanName && normalizedPhone ? normalizedPhone : null,
+      nowMs: params.nowMs,
+    })
+
+    if (!limitCheck.allowed) {
+      return {
+        status: 429,
+        body: {
+          found: false,
+          rate_limited: true,
+          retry_after_seconds: limitCheck.retry_after_seconds,
+          message: 'Too many lookup attempts. Please wait before trying again.',
+        },
+      }
+    }
+
+    if (!cleanName || !normalizedPhone) {
+      return {
+        status: 400,
+        body: {
+          found: false,
+          message: 'Please enter a valid registered full name and international phone number (with country code).',
+        },
+      }
+    }
+
+    const rpcRes = this.findAccountEmailHintRpc(params.fullName, normalizedPhone, 'service_role')
+    if (rpcRes.found && rpcRes.masked_email) {
+      return {
+        status: 200,
+        body: {
+          found: true,
+          masked_email: rpcRes.masked_email,
+        },
+      }
+    }
+
+    return {
+      status: 200,
+      body: {
+        found: false,
+        message: 'Unable to verify an account with the details provided. Please check your full name and mobile number.',
+      },
     }
   }
 }
@@ -1001,8 +1163,8 @@ describe('EstateFlow SaaS Authentication & Multi-Tenant Security Test Suite', ()
     expect(secondClaim.error).toContain('already an active member')
   })
 
-  // Scenario 15: Account Email Recovery Lookup (Migration 006 find_account_email_hint)
-  it('Scenario 15: Masks account email hint only when BOTH registered full name and 10-digit phone match', () => {
+  // Scenario 15: Hardened Account Recovery (Migration 006 + Rate-Limited Edge Function)
+  it('Scenario 15: Blocks anon RPC access, enforces strict validation/rate limits, and exposes only masked email hint', () => {
     db.signUp({
       email: 'mohammednafees818@ksriet.ac.in',
       password: 'StrongPassword@2026',
@@ -1011,21 +1173,88 @@ describe('EstateFlow SaaS Authentication & Multi-Tenant Security Test Suite', ()
       phone: '+917904314479',
     })
 
-    // Wrong name + matching phone -> blocked (anti-enumeration)
-    const wrongName = db.findAccountEmailHint('Random Caller', '+917904314479')
-    expect(wrongName.found).toBe(false)
-    expect(wrongName.masked_email).toBeUndefined()
+    // 1. Direct anon & authenticated callers are blocked from calling find_account_email_hint RPC
+    const anonRpc = db.findAccountEmailHintRpc('Mohammed Nafees', '+917904314479', 'anon')
+    expect(anonRpc.found).toBe(false)
+    expect(anonRpc.error).toContain('permission denied')
 
-    // Short phone -> validation error
-    const shortPhone = db.findAccountEmailHint('Mohammed Nafees', '12345')
-    expect(shortPhone.found).toBe(false)
-    expect(shortPhone.error).toContain('10-digit')
+    const authRpc = db.findAccountEmailHintRpc('Mohammed Nafees', '+917904314479', 'authenticated')
+    expect(authRpc.found).toBe(false)
+    expect(authRpc.error).toContain('permission denied')
 
-    // Valid name + 10-digit national phone -> returns masked hint without exposing raw email
-    const matched = db.findAccountEmailHint('  mohammed nafees ', '7904314479')
-    expect(matched.found).toBe(true)
-    expect(matched.masked_email).toBe('mo***18@ksriet.ac.in')
-    expect(matched.masked_email).not.toBe('mohammednafees818@ksriet.ac.in')
-    expect(matched.agency_name).toBe('Crestline Properties')
+    // 2. Careful validation of full name and normalized E.164 phone
+    const badName = db.invokeForgotEmailEdgeFunction({ fullName: 'User123!', phone: '+917904314479', clientIp: '10.0.0.1' })
+    expect(badName.status).toBe(400)
+    expect(badName.body.found).toBe(false)
+
+    const missingCountryCode = db.invokeForgotEmailEdgeFunction({ fullName: 'Mohammed Nafees', phone: '7904314479', clientIp: '10.0.0.2' })
+    expect(missingCountryCode.status).toBe(400)
+
+    const dummyPhone = db.invokeForgotEmailEdgeFunction({ fullName: 'Mohammed Nafees', phone: '+919999999999', clientIp: '10.0.0.3' })
+    expect(dummyPhone.status).toBe(400)
+
+    // 3. Cross-country phone mismatch (+1 vs +91) and wrong name return one identical generic response
+    const wrongCountry = db.invokeForgotEmailEdgeFunction({ fullName: 'Mohammed Nafees', phone: '+17904314479', clientIp: '10.0.0.4' })
+    const wrongName = db.invokeForgotEmailEdgeFunction({ fullName: 'Random Caller', phone: '+917904314479', clientIp: '10.0.0.5' })
+    expect(wrongCountry.status).toBe(200)
+    expect(wrongName.status).toBe(200)
+    expect(wrongCountry.body.found).toBe(false)
+    expect(wrongName.body.found).toBe(false)
+    expect(wrongCountry.body.message).toBe(wrongName.body.message)
+
+    // 4. Valid lookup with extra whitespace & formatted phone returns ONLY masked_email (no agency_name, no email_confirmed, no raw email)
+    const matched = db.invokeForgotEmailEdgeFunction({
+      fullName: '  mohammed   nafees ',
+      phone: '+91 (790) 431-4479',
+      clientIp: '10.0.0.6',
+    })
+    expect(matched.status).toBe(200)
+    expect(matched.body).toEqual({
+      found: true,
+      masked_email: 'mo***18@ksriet.ac.in',
+    })
+    expect((matched.body as Record<string, unknown>).agency_name).toBeUndefined()
+    expect((matched.body as Record<string, unknown>).email_confirmed).toBeUndefined()
+    expect(matched.body.masked_email).not.toBe('mohammednafees818@ksriet.ac.in')
+
+    // 5. Server-side target-phone rate limiting blocks distributed proxy attacks after 5 attempts
+    const t0 = 1_700_000_000_000
+    for (let i = 1; i <= 5; i += 1) {
+      const attempt = db.invokeForgotEmailEdgeFunction({
+        fullName: 'Guess Name',
+        phone: '+919840012345',
+        clientIp: `192.0.2.${i}`,
+        nowMs: t0,
+      })
+      expect(attempt.status).toBe(200)
+    }
+    const throttledTarget = db.invokeForgotEmailEdgeFunction({
+      fullName: 'Guess Name',
+      phone: '+919840012345',
+      clientIp: '192.0.2.99',
+      nowMs: t0 + 1000,
+    })
+    expect(throttledTarget.status).toBe(429)
+    expect(throttledTarget.body.rate_limited).toBe(true)
+    expect(throttledTarget.body.retry_after_seconds).toBeGreaterThan(0)
+
+    // 6. Server-side per-IP rate limiting blocks enumeration across different phone numbers after 8 attempts
+    for (let i = 1; i <= 8; i += 1) {
+      const attempt = db.invokeForgotEmailEdgeFunction({
+        fullName: 'Some Name',
+        phone: `+91987650000${i}`,
+        clientIp: '198.51.100.42',
+        nowMs: t0,
+      })
+      expect(attempt.status).toBe(200)
+    }
+    const throttledIp = db.invokeForgotEmailEdgeFunction({
+      fullName: 'Some Name',
+      phone: '+919876500099',
+      clientIp: '198.51.100.42',
+      nowMs: t0 + 1000,
+    })
+    expect(throttledIp.status).toBe(429)
+    expect(throttledIp.body.rate_limited).toBe(true)
   })
 })

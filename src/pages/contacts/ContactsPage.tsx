@@ -3,6 +3,8 @@ import { Link, useLocation } from 'react-router-dom'
 import { Plus, Search, Users, Phone, Mail, MapPin, ArrowRight, X, Loader2, AlertCircle } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
 import { contactsService, leadsService, activityService } from '@/services'
+import { PhoneNumberInput } from '@/components/ui/PhoneNumberInput'
+import { formatPhoneWithCountryCode, validateTenDigitPhone } from '@/lib/phone'
 import type { Contact, ContactCategory, Lead } from '@/types/database.types'
 
 const CATEGORIES: ContactCategory[] = ['buyer', 'seller', 'tenant', 'investor', 'owner', 'other']
@@ -41,10 +43,12 @@ export function ContactsPage() {
   // New Contact form
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
+  const [countryCode, setCountryCode] = useState('+91')
   const [phone, setPhone] = useState('')
   const [category, setCategory] = useState<ContactCategory>('buyer')
   const [city, setCity] = useState('Coimbatore')
   const [notes, setNotes] = useState('')
+  const [modalError, setModalError] = useState<string | null>(null)
 
   useEffect(() => {
     if (location.pathname === '/contacts/new') {
@@ -90,7 +94,17 @@ export function ContactsPage() {
 
   async function handleCreateContact(e: React.FormEvent) {
     e.preventDefault()
-    if (!fullName.trim()) return
+    setModalError(null)
+    if (fullName.trim().length < 2) {
+      setModalError('Please enter the client’s full name.')
+      return
+    }
+
+    const phoneErr = validateTenDigitPhone(phone, false)
+    if (phoneErr) {
+      setModalError(phoneErr)
+      return
+    }
 
     setIsSubmitting(true)
     setError(null)
@@ -100,7 +114,7 @@ export function ContactsPage() {
         agency_id: user?.agency?.id,
         full_name: fullName.trim(),
         email: email.trim() || undefined,
-        phone: phone.trim() || undefined,
+        phone: formatPhoneWithCountryCode(countryCode, phone),
         category,
         city: city.trim() || 'Coimbatore',
         notes: notes.trim() || undefined,
@@ -119,11 +133,13 @@ export function ContactsPage() {
 
       setFullName('')
       setEmail('')
+      setCountryCode('+91')
       setPhone('')
       setNotes('')
+      setModalError(null)
       setShowModal(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create contact.')
+      setModalError(err instanceof Error ? err.message : 'Failed to create contact.')
     } finally {
       setIsSubmitting(false)
     }
@@ -312,6 +328,13 @@ export function ContactsPage() {
             </div>
 
             <form onSubmit={handleCreateContact} className="space-y-4">
+              {modalError && (
+                <div className="p-3 rounded-xl border text-xs flex items-center gap-2 text-red-400 border-red-500/30 bg-red-500/10">
+                  <AlertCircle size={14} className="flex-shrink-0" />
+                  <span>{modalError}</span>
+                </div>
+              )}
+
               <div>
                 <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Full Name *</label>
                 <input
@@ -324,35 +347,36 @@ export function ContactsPage() {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Phone Number</label>
-                  <input
-                    type="tel"
-                    value={phone}
-                    onChange={e => setPhone(e.target.value)}
-                    placeholder="+91 98400 99887"
-                    className="luxury-input text-xs"
-                    disabled={isSubmitting}
-                  />
-                </div>
+              <div>
+                <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Mobile Number</label>
+                <PhoneNumberInput
+                  countryCode={countryCode}
+                  onCountryCodeChange={setCountryCode}
+                  mobileNumber={phone}
+                  onMobileNumberChange={val => {
+                    setPhone(val)
+                    if (modalError) setModalError(null)
+                  }}
+                  disabled={isSubmitting}
+                  compact
+                />
+              </div>
 
-                <div>
-                  <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Category</label>
-                  <select
-                    value={category}
-                    onChange={e => setCategory(e.target.value as ContactCategory)}
-                    className="luxury-select text-xs w-full"
-                    disabled={isSubmitting}
-                  >
-                    <option value="buyer">Buyer</option>
-                    <option value="seller">Seller</option>
-                    <option value="investor">Investor</option>
-                    <option value="tenant">Tenant</option>
-                    <option value="owner">Property Owner</option>
-                    <option value="other">Other</option>
-                  </select>
-                </div>
+              <div>
+                <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Category</label>
+                <select
+                  value={category}
+                  onChange={e => setCategory(e.target.value as ContactCategory)}
+                  className="luxury-select text-xs w-full"
+                  disabled={isSubmitting}
+                >
+                  <option value="buyer">Buyer</option>
+                  <option value="seller">Seller</option>
+                  <option value="investor">Investor</option>
+                  <option value="tenant">Tenant</option>
+                  <option value="owner">Property Owner</option>
+                  <option value="other">Other</option>
+                </select>
               </div>
 
               <div className="grid grid-cols-2 gap-3">

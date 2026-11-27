@@ -1,0 +1,5 @@
+# Supabase local & CLI deployment configuration for EstateFlow
+# Allows unauthenticated password/email recovery requests using the publishable apikey,
+# while all rate limiting, input validation, and service-role calls execute server-side.
+[functions.forgot-email-hint]
+verify_jwt = false

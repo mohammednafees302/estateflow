@@ -6,6 +6,8 @@ import {
 } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
 import { teamService } from '@/services'
+import { PhoneNumberInput } from '@/components/ui/PhoneNumberInput'
+import { formatPhoneWithCountryCode, validateTenDigitPhone } from '@/lib/phone'
 import { formatDate, getInitials } from '@/lib/utils'
 import type { AgencyInvitation, AgencyMember, UserRole } from '@/types/database.types'
 
@@ -23,8 +25,10 @@ export function TeamPage() {
   // Invite modal state (kept before any early return to preserve hook order)
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
+  const [countryCode, setCountryCode] = useState('+91')
   const [phone, setPhone] = useState('')
   const [role, setRole] = useState<UserRole>('agent')
+  const [inviteError, setInviteError] = useState<string | null>(null)
 
   const loadTeamData = useCallback(async () => {
     setIsLoading(true)
@@ -140,8 +144,16 @@ export function TeamPage() {
 
   async function handleInvite(e: React.FormEvent) {
     e.preventDefault()
+    setInviteError(null)
     if (!fullName.trim() || !email.trim()) return
 
+    const phoneErr = validateTenDigitPhone(phone, false)
+    if (phoneErr) {
+      setInviteError(phoneErr)
+      return
+    }
+
+    const formattedPhone = formatPhoneWithCountryCode(countryCode, phone)
     setIsSubmitting(true)
     setFeedback(null)
     const invitedEmail = email.trim().toLowerCase()
@@ -151,7 +163,7 @@ export function TeamPage() {
         email: invitedEmail,
         fullName: fullName.trim(),
         role,
-        phone: phone.trim() || undefined,
+        phone: formattedPhone,
       })
 
       if (isDemoSandbox) {
@@ -167,7 +179,7 @@ export function TeamPage() {
             id: `user-${Date.now()}`,
             full_name: fullName.trim(),
             email: invitedEmail,
-            phone: phone.trim() || undefined,
+            phone: formattedPhone,
             created_at: new Date().toISOString(),
           },
         }
@@ -507,6 +519,13 @@ export function TeamPage() {
             </div>
 
             <form onSubmit={handleInvite} className="space-y-4">
+              {inviteError && (
+                <div className="p-3 rounded-xl border text-xs flex items-center gap-2 text-red-400 border-red-500/30 bg-red-500/10">
+                  <AlertCircle size={14} className="flex-shrink-0" />
+                  <span>{inviteError}</span>
+                </div>
+              )}
+
               <div>
                 <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Full Name *</label>
                 <input
@@ -533,14 +552,17 @@ export function TeamPage() {
               </div>
 
               <div>
-                <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Phone Number</label>
-                <input
-                  type="tel"
-                  value={phone}
-                  onChange={e => setPhone(e.target.value)}
-                  placeholder="+91 98405 67890"
-                  className="luxury-input text-xs"
+                <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Mobile Number</label>
+                <PhoneNumberInput
+                  countryCode={countryCode}
+                  onCountryCodeChange={setCountryCode}
+                  mobileNumber={phone}
+                  onMobileNumberChange={val => {
+                    setPhone(val)
+                    if (inviteError) setInviteError(null)
+                  }}
                   disabled={isSubmitting}
+                  compact
                 />
               </div>
 

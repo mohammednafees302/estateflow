@@ -6,6 +6,10 @@ import {
 } from 'lucide-react'
 import { leadsService, teamService, activityService } from '@/services'
 import { useAuth } from '@/contexts/AuthContext'
+import { PhoneNumberInput } from '@/components/ui/PhoneNumberInput'
+import {
+  formatPhoneWithCountryCode, isCompletePhoneNumber, splitPhoneNumber, validateTenDigitPhone
+} from '@/lib/phone'
 import {
   getLeadStageClass, LEAD_STAGE_LABELS, LEAD_SOURCE_LABELS,
   PRIORITY_LABELS, PROPERTY_CATEGORY_LABELS, formatINR, formatDate, formatRelativeTime
@@ -39,6 +43,7 @@ export function LeadDetailPage() {
 
   // Edit form fields
   const [editName, setEditName] = useState('')
+  const [editCountryCode, setEditCountryCode] = useState('+91')
   const [editPhone, setEditPhone] = useState('')
   const [editEmail, setEditEmail] = useState('')
   const [editPriority, setEditPriority] = useState<LeadPriority>('medium')
@@ -46,6 +51,7 @@ export function LeadDetailPage() {
   const [editLocation, setEditLocation] = useState('')
   const [editAgentId, setEditAgentId] = useState('')
   const [editNotes, setEditNotes] = useState('')
+  const [editError, setEditError] = useState<string | null>(null)
 
   const loadLead = useCallback(async () => {
     if (!id) {
@@ -74,14 +80,17 @@ export function LeadDetailPage() {
 
   function openEditModal() {
     if (!currentLead) return
+    const parsedPhone = splitPhoneNumber(currentLead.phone)
     setEditName(currentLead.full_name)
-    setEditPhone(currentLead.phone || '')
+    setEditCountryCode(parsedPhone.countryCode)
+    setEditPhone(parsedPhone.nationalDigits)
     setEditEmail(currentLead.email || '')
     setEditPriority(currentLead.priority)
     setEditBudgetMax(currentLead.budget_max ? String(currentLead.budget_max) : '')
     setEditLocation(currentLead.preferred_location || '')
     setEditAgentId(currentLead.assigned_agent_id || '')
     setEditNotes(currentLead.notes || '')
+    setEditError(null)
     setShowEditModal(true)
   }
 
@@ -158,13 +167,28 @@ export function LeadDetailPage() {
 
   async function handleSaveEdit(e: React.FormEvent) {
     e.preventDefault()
-    if (!id || !editName.trim()) return
+    setEditError(null)
+    if (!id || editName.trim().length < 2) {
+      setEditError('Please enter a valid prospect full name.')
+      return
+    }
+    const phoneErr = validateTenDigitPhone(editPhone, true)
+    if (phoneErr) {
+      setEditError(phoneErr)
+      return
+    }
+    const formattedPhone = formatPhoneWithCountryCode(editCountryCode, editPhone)
+    if (!formattedPhone) {
+      setEditError('Please enter a valid 10-digit mobile number.')
+      return
+    }
+
     setIsSavingEdit(true)
     setError(null)
     try {
       const updated = await leadsService.updateLead(id, {
         full_name: editName.trim(),
-        phone: editPhone.trim() || undefined,
+        phone: formattedPhone,
         email: editEmail.trim() || undefined,
         priority: editPriority,
         budget_max: editBudgetMax ? Number(editBudgetMax) : undefined,
@@ -175,7 +199,7 @@ export function LeadDetailPage() {
       if (updated) setCurrentLead(updated)
       setShowEditModal(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to update lead details.')
+      setEditError(err instanceof Error ? err.message : 'Unable to update lead details.')
     } finally {
       setIsSavingEdit(false)
     }
@@ -397,13 +421,36 @@ export function LeadDetailPage() {
           <div className="card p-5 space-y-4">
             <h3 className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--color-ink-muted)' }}>Contact Details</h3>
             <div className="space-y-3 text-xs">
-              {currentLead.phone && (
-                <div className="flex items-center gap-2.5" style={{ color: 'var(--color-ink-secondary)' }}>
-                  <Phone size={15} className="text-emerald-500 flex-shrink-0" />
-                  <a href={`tel:${currentLead.phone}`} className="hover:text-emerald-500 font-semibold">
-                    {currentLead.phone}
-                  </a>
-                </div>
+              {currentLead.phone ? (
+                isCompletePhoneNumber(currentLead.phone) ? (
+                  <div className="flex items-center gap-2.5" style={{ color: 'var(--color-ink-secondary)' }}>
+                    <Phone size={15} className="text-emerald-500 flex-shrink-0" />
+                    <a href={`tel:${currentLead.phone}`} className="hover:text-emerald-500 font-semibold">
+                      {currentLead.phone}
+                    </a>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-400">
+                    <span className="flex items-center gap-1.5 font-medium">
+                      <Phone size={13} /> {currentLead.phone} (incomplete)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={openEditModal}
+                      className="text-[11px] font-bold underline hover:text-amber-300"
+                    >
+                      Add mobile
+                    </button>
+                  </div>
+                )
+              ) : (
+                <button
+                  type="button"
+                  onClick={openEditModal}
+                  className="text-xs font-semibold text-emerald-500 hover:underline flex items-center gap-1.5"
+                >
+                  <Phone size={13} /> Add mobile number
+                </button>
               )}
               {currentLead.email && (
                 <div className="flex items-center gap-2.5" style={{ color: 'var(--color-ink-secondary)' }}>
@@ -500,16 +547,33 @@ export function LeadDetailPage() {
             </div>
 
             <form onSubmit={handleSaveEdit} className="space-y-4">
+              {editError && (
+                <div className="p-3 rounded-xl border text-xs flex items-center gap-2 text-red-400 border-red-500/30 bg-red-500/10">
+                  <AlertCircle size={14} className="flex-shrink-0" />
+                  <span>{editError}</span>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="sm:col-span-2">
                   <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Full Name *</label>
                   <input required value={editName} onChange={e => setEditName(e.target.value)} className="luxury-input text-xs" />
                 </div>
-                <div>
-                  <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Phone</label>
-                  <input value={editPhone} onChange={e => setEditPhone(e.target.value)} className="luxury-input text-xs" />
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Mobile Number *</label>
+                  <PhoneNumberInput
+                    countryCode={editCountryCode}
+                    onCountryCodeChange={setEditCountryCode}
+                    mobileNumber={editPhone}
+                    onMobileNumberChange={val => {
+                      setEditPhone(val)
+                      if (editError) setEditError(null)
+                    }}
+                    disabled={isSavingEdit}
+                    required
+                    compact
+                  />
                 </div>
-                <div>
+                <div className="sm:col-span-2">
                   <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Email</label>
                   <input type="email" value={editEmail} onChange={e => setEditEmail(e.target.value)} className="luxury-input text-xs" />
                 </div>

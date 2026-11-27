@@ -126,6 +126,19 @@ body {
   min-height: 100vh;
 }
 
+/* Hide browser caret-browsing typing bars on read-only metrics, cards, and labels */
+body,
+body *:not(input):not(textarea):not(select):not([contenteditable="true"]) {
+  caret-color: transparent;
+}
+
+input,
+textarea,
+select,
+[contenteditable="true"] {
+  caret-color: auto;
+}
+
 /* ── Scrollbars ── */
 ::-webkit-scrollbar {
   width: 6px;
@@ -385,7 +398,8 @@ html.light .card-hover:hover {
   border: 1px solid var(--color-border);
   border-radius: 10px;
   padding: 1rem;
-  cursor: grab;
+  cursor: pointer;
+  user-select: none;
   color: var(--color-ink);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
   transition: transform var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast), background-color var(--transition-base);
@@ -397,7 +411,11 @@ html.light .card-hover:hover {
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.15);
 }
 
-.kanban-card:active {
+.kanban-drag-handle {
+  cursor: grab;
+}
+
+.kanban-drag-handle:active {
   cursor: grabbing;
 }
 

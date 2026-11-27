@@ -1,8 +1,13 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react'
-import { Link, useLocation } from 'react-router-dom'
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import {
-  Plus, Search, Columns3, List, Phone, X, Loader2, AlertCircle, Briefcase
+  Plus, Search, Columns3, List, Phone, X, Loader2, AlertCircle, Briefcase,
+  ArrowRight, GripVertical
 } from 'lucide-react'
+import { PhoneNumberInput } from '@/components/ui/PhoneNumberInput'
+import {
+  formatPhoneWithCountryCode, isCompletePhoneNumber, validateTenDigitPhone
+} from '@/lib/phone'
 import { useAuth } from '@/contexts/AuthContext'
 import { leadsService, teamService, propertiesService, activityService } from '@/services'
 import {
@@ -43,6 +48,7 @@ export function LeadsPage() {
   // New Lead form state
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
+  const [countryCode, setCountryCode] = useState('+91')
   const [phone, setPhone] = useState('')
   const [source, setSource] = useState<LeadSource>('website')
   const [priority, setPriority] = useState<LeadPriority>('medium')
@@ -51,6 +57,7 @@ export function LeadsPage() {
   const [propertyId, setPropertyId] = useState('')
   const [assignedAgentId, setAssignedAgentId] = useState(user?.id || '')
   const [requirements, setRequirements] = useState('')
+  const [modalError, setModalError] = useState<string | null>(null)
 
   useEffect(() => {
     if (location.pathname === '/leads/new') {
@@ -138,7 +145,23 @@ export function LeadsPage() {
 
   async function handleCreateLead(e: React.FormEvent) {
     e.preventDefault()
-    if (!fullName.trim()) return
+    setModalError(null)
+    if (fullName.trim().length < 2) {
+      setModalError('Please enter the prospect’s full name (at least 2 characters).')
+      return
+    }
+
+    const phoneError = validateTenDigitPhone(phone, true)
+    if (phoneError) {
+      setModalError(phoneError)
+      return
+    }
+
+    const formattedPhone = formatPhoneWithCountryCode(countryCode, phone)
+    if (!formattedPhone) {
+      setModalError('Please enter a valid 10-digit mobile number.')
+      return
+    }
 
     setIsSubmitting(true)
     setError(null)
@@ -148,7 +171,7 @@ export function LeadsPage() {
         agency_id: user?.agency?.id,
         full_name: fullName.trim(),
         email: email.trim() || undefined,
-        phone: phone.trim() || undefined,
+        phone: formattedPhone,
         stage: 'new',
         source,
         priority,
@@ -172,12 +195,14 @@ export function LeadsPage() {
 
       setFullName('')
       setEmail('')
+      setCountryCode('+91')
       setPhone('')
       setPropertyId('')
       setRequirements('')
+      setModalError(null)
       setShowModal(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to register lead.')
+      setModalError(err instanceof Error ? err.message : 'Failed to register lead.')
     } finally {
       setIsSubmitting(false)
     }
@@ -314,6 +339,13 @@ export function LeadsPage() {
             </div>
 
             <form onSubmit={handleCreateLead} className="space-y-4">
+              {modalError && (
+                <div className="p-3 rounded-xl border text-xs flex items-center gap-2 text-red-400 border-red-500/30 bg-red-500/10">
+                  <AlertCircle size={14} className="flex-shrink-0" />
+                  <span>{modalError}</span>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="sm:col-span-2">
                   <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Prospect Full Name *</label>
@@ -327,19 +359,23 @@ export function LeadsPage() {
                   />
                 </div>
 
-                <div>
-                  <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Phone Number</label>
-                  <input
-                    type="tel"
-                    value={phone}
-                    onChange={e => setPhone(e.target.value)}
-                    placeholder="+91 98400 11223"
-                    className="luxury-input text-xs"
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Mobile Number *</label>
+                  <PhoneNumberInput
+                    countryCode={countryCode}
+                    onCountryCodeChange={setCountryCode}
+                    mobileNumber={phone}
+                    onMobileNumberChange={val => {
+                      setPhone(val)
+                      if (modalError) setModalError(null)
+                    }}
                     disabled={isSubmitting}
+                    required
+                    compact
                   />
                 </div>
 
-                <div>
+                <div className="sm:col-span-2">
                   <label className="text-xs font-semibold uppercase mb-1 block" style={{ color: 'var(--color-ink-muted)' }}>Email Address</label>
                   <input
                     type="email"
@@ -487,10 +523,13 @@ function LuxuryKanbanBoard({
   leads: Lead[]
   onMoveStage: (id: string, stage: LeadStage) => void
 }) {
+  const navigate = useNavigate()
+  const didDragRef = useRef(false)
   const [dragging, setDragging] = useState<string | null>(null)
   const [dragOverStage, setDragOverStage] = useState<LeadStage | null>(null)
 
   function handleDragStart(e: React.DragEvent, leadId: string) {
+    didDragRef.current = true
     e.dataTransfer.setData('leadId', leadId)
     setDragging(leadId)
   }
@@ -543,70 +582,103 @@ function LuxuryKanbanBoard({
 
             {/* Column Body Cards */}
             <div className="kanban-column-body">
-              {stageLeads.map(lead => (
-                <div
-                  key={lead.id}
-                  className="kanban-card space-y-2.5"
-                  draggable
-                  onDragStart={e => handleDragStart(e, lead.id)}
-                  onDragEnd={() => {
-                    setDragging(null)
-                    setDragOverStage(null)
-                  }}
-                  style={{
-                    opacity: dragging === lead.id ? 0.4 : 1,
-                  }}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <Link
-                      to={`/leads/${lead.id}`}
-                      className="font-bold text-xs hover:text-emerald-500 transition-colors block truncate"
-                      style={{ color: 'var(--color-ink)' }}
-                    >
-                      {lead.full_name}
-                    </Link>
-                    <span
-                      className="text-[9px] uppercase font-bold px-1.5 py-0.2 rounded"
-                      style={{
-                        backgroundColor: lead.priority === 'urgent' || lead.priority === 'high'
-                          ? 'rgba(239, 68, 68, 0.2)'
-                          : 'rgba(245, 158, 11, 0.2)',
-                        color: lead.priority === 'urgent' || lead.priority === 'high'
-                          ? '#EF4444'
-                          : '#F59E0B',
-                      }}
-                    >
-                      {PRIORITY_LABELS[lead.priority]}
-                    </span>
+              {stageLeads.map(lead => {
+                const completePhone = isCompletePhoneNumber(lead.phone)
+                return (
+                  <div
+                    key={lead.id}
+                    role="button"
+                    tabIndex={0}
+                    className="kanban-card space-y-2.5 group"
+                    draggable
+                    onDragStart={e => handleDragStart(e, lead.id)}
+                    onDragEnd={() => {
+                      setDragging(null)
+                      setDragOverStage(null)
+                      setTimeout(() => {
+                        didDragRef.current = false
+                      }, 0)
+                    }}
+                    onClick={() => {
+                      if (!didDragRef.current) {
+                        navigate(`/leads/${lead.id}`)
+                      }
+                    }}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        navigate(`/leads/${lead.id}`)
+                      }
+                    }}
+                    style={{
+                      opacity: dragging === lead.id ? 0.4 : 1,
+                    }}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span
+                        className="font-bold text-xs group-hover:text-emerald-400 transition-colors block truncate"
+                        style={{ color: 'var(--color-ink)' }}
+                      >
+                        {lead.full_name}
+                      </span>
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                        <span
+                          className="text-[9px] uppercase font-bold px-1.5 py-0.2 rounded"
+                          style={{
+                            backgroundColor: lead.priority === 'urgent' || lead.priority === 'high'
+                              ? 'rgba(239, 68, 68, 0.2)'
+                              : 'rgba(245, 158, 11, 0.2)',
+                            color: lead.priority === 'urgent' || lead.priority === 'high'
+                              ? '#EF4444'
+                              : '#F59E0B',
+                          }}
+                        >
+                          {PRIORITY_LABELS[lead.priority]}
+                        </span>
+                        <span
+                          className="kanban-drag-handle p-0.5 rounded opacity-45 hover:opacity-100"
+                          title="Drag card to change stage"
+                          style={{ color: 'var(--color-ink-muted)' }}
+                          onClick={e => e.stopPropagation()}
+                        >
+                          <GripVertical size={12} />
+                        </span>
+                      </div>
+                    </div>
+
+                    {lead.phone && (
+                      <div
+                        className="flex items-center gap-1.5 text-[11px]"
+                        style={{ color: completePhone ? 'var(--color-ink-muted)' : '#F59E0B' }}
+                      >
+                        <Phone size={11} />
+                        <span>
+                          {completePhone ? lead.phone : `${lead.phone} · Add mobile number`}
+                        </span>
+                      </div>
+                    )}
+
+                    {lead.budget_max && (
+                      <div className="text-xs font-semibold" style={{ color: 'var(--color-champagne)' }}>
+                        Budget: {formatINR(lead.budget_max)}
+                      </div>
+                    )}
+
+                    {lead.property && (
+                      <div className="text-[11px] truncate px-2 py-1 rounded border" style={{ color: 'var(--color-ink-secondary)', backgroundColor: 'var(--color-surface-elevated)', borderColor: 'var(--color-border)' }}>
+                        🎯 {lead.property.title}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between pt-2 border-t text-[10px]" style={{ borderColor: 'var(--color-border)', color: 'var(--color-ink-muted)' }}>
+                      <span className="truncate">{LEAD_SOURCE_LABELS[lead.source]}</span>
+                      <span className="font-semibold text-emerald-500 inline-flex items-center gap-1 flex-shrink-0">
+                        Open Details <ArrowRight size={10} />
+                      </span>
+                    </div>
                   </div>
-
-                  {lead.phone && (
-                    <div className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--color-ink-muted)' }}>
-                      <Phone size={11} />
-                      <span>{lead.phone}</span>
-                    </div>
-                  )}
-
-                  {lead.budget_max && (
-                    <div className="text-xs font-semibold" style={{ color: 'var(--color-champagne)' }}>
-                      Budget: {formatINR(lead.budget_max)}
-                    </div>
-                  )}
-
-                  {lead.property && (
-                    <div className="text-[11px] truncate px-2 py-1 rounded border" style={{ color: 'var(--color-ink-secondary)', backgroundColor: 'var(--color-surface-elevated)', borderColor: 'var(--color-border)' }}>
-                      🎯 {lead.property.title}
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-between pt-2 border-t text-[10px]" style={{ borderColor: 'var(--color-border)', color: 'var(--color-ink-muted)' }}>
-                    <span className="truncate">{LEAD_SOURCE_LABELS[lead.source]}</span>
-                    <span className="font-medium text-emerald-500 truncate">
-                      {lead.assigned_agent?.full_name?.split(' ')[0] || 'Unassigned'}
-                    </span>
-                  </div>
-                </div>
-              ))}
+                )
+              })}
 
               {stageLeads.length === 0 && (
                 <div className="text-center py-8 text-xs border border-dashed rounded-lg" style={{ borderColor: 'var(--color-border)', color: 'var(--color-ink-muted)' }}>
@@ -622,6 +694,8 @@ function LuxuryKanbanBoard({
 }
 
 function LuxuryLeadsTable({ leads }: { leads: Lead[] }) {
+  const navigate = useNavigate()
+
   return (
     <div className="table-container">
       <table className="luxury-table">
@@ -639,10 +713,15 @@ function LuxuryLeadsTable({ leads }: { leads: Lead[] }) {
         </thead>
         <tbody>
           {leads.map(l => (
-            <tr key={l.id}>
+            <tr
+              key={l.id}
+              onClick={() => navigate(`/leads/${l.id}`)}
+              className="cursor-pointer"
+            >
               <td>
                 <Link
                   to={`/leads/${l.id}`}
+                  onClick={e => e.stopPropagation()}
                   className="font-semibold hover:text-emerald-500 transition-colors block"
                   style={{ color: 'var(--color-ink)' }}
                 >
